@@ -145,7 +145,7 @@ java -jar AntiCrash-Supervisor-1.1.0+mc1.18.2.jar --workdir /path/to/server -- j
 | --- | --- | --- |
 | `commands.help_permission_level` | `4` | `/ac help`の権限レベルです。 |
 | `commands.status_permission_level` | `4` | 状態確認コマンドの権限レベルです。 |
-| `commands.start_permission_level` | `0` | `/ac start`の権限レベルです。`0`は全員に許可します。 |
+| `commands.start_permission_level` | `0` | `/ac start`と`/ac recovery start`に必要な権限です。後者には復旧操作の権限も必要です。 |
 | `commands.start_force_permission_level` | `4` | `/ac start --force`の権限レベルです。 |
 | `commands.freeze_permission_level` | `4` | `/ac freeze`の権限レベルです。 |
 | `commands.checkpoint_permission_level` | `4` | チェックポイント操作の権限レベルです。 |

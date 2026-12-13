@@ -38,6 +38,19 @@ public final class AntiCrashCommand {
         registerAnswer(dispatcher, controller, "Y", true);
         registerAnswer(dispatcher, controller, "n", false);
         registerAnswer(dispatcher, controller, "N", false);
+        // Both routes check start permissions at execution time, including after config reload.
+        var startCommand =
+                literal("start")
+                        .requires(source -> permitted(source, controller.config().commands.start))
+                        .executes(context -> start(context.getSource(), controller, false))
+                        .then(
+                                literal("--force")
+                                        .requires(source ->
+                                                permitted(
+                                                        source,
+                                                        controller.config().commands.startForce))
+                                        .executes(context ->
+                                                start(context.getSource(), controller, true)));
         dispatcher.register(
                 literal("ac")
                         .requires(source -> hasAnyPermission(source, controller))
@@ -198,28 +211,7 @@ public final class AntiCrashCommand {
                                                                                                 .getString(
                                                                                                         context,
                                                                                                         "id")))))
-                                        .then(
-                                                literal("start")
-                                                        .executes(context ->
-                                                                start(
-                                                                        context.getSource(),
-                                                                        controller,
-                                                                        false))
-                                                        .then(
-                                                                literal("--force")
-                                                                        .requires(source ->
-                                                                                permitted(
-                                                                                        source,
-                                                                                        controller
-                                                                                                .config()
-                                                                                                .commands
-                                                                                                .startForce))
-                                                                        .executes(context ->
-                                                                                start(
-                                                                                        context
-                                                                                                .getSource(),
-                                                                                        controller,
-                                                                                        true))))
+                                        .then(startCommand)
                                         .then(
                                                 literal("abort")
                                                         .executes(context ->
@@ -246,26 +238,7 @@ public final class AntiCrashCommand {
                                                                         context.getSource(),
                                                                         controller,
                                                                         false))))
-                        .then(
-                                literal("start")
-                                        .requires(source ->
-                                                permitted(
-                                                        source, controller.config().commands.start))
-                                        .executes(context ->
-                                                start(context.getSource(), controller, false))
-                                        .then(
-                                                literal("--force")
-                                                        .requires(source ->
-                                                                permitted(
-                                                                        source,
-                                                                        controller.config()
-                                                                                .commands
-                                                                                .startForce))
-                                                        .executes(context ->
-                                                                start(
-                                                                        context.getSource(),
-                                                                        controller,
-                                                                        true))))
+                        .then(startCommand)
                         .then(
                                 literal("reload")
                                         .requires(source ->

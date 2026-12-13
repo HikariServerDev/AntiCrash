@@ -145,7 +145,7 @@ The following list covers all 156 configuration keys, including the schema versi
 | --- | --- | --- |
 | `commands.help_permission_level` | `4` | Permission level for `/ac help`. |
 | `commands.status_permission_level` | `4` | Permission level for status commands. |
-| `commands.start_permission_level` | `0` | Permission level for `/ac start`; `0` allows everyone. |
+| `commands.start_permission_level` | `0` | Required for both `/ac start` and `/ac recovery start`. The latter also requires recovery permission. |
 | `commands.start_force_permission_level` | `4` | Permission level for `/ac start --force`. |
 | `commands.freeze_permission_level` | `4` | Permission level for `/ac freeze`. |
 | `commands.checkpoint_permission_level` | `4` | Permission level for checkpoint commands. |
