@@ -145,4 +145,27 @@ class CrashRawManagerTest {
         manager.verify(older);
         manager.verify(newer);
     }
+
+    @Test
+    void retentionProtectsNewCaptureAndIgnoresUnmanagedDirectories() throws Exception {
+        AntiCrashConfig config = new AntiCrashConfig();
+        config.snapshot.crashRawRetentionCount = 1;
+        Path directory = Files.createDirectory(temp.resolve("raw"));
+        Path unrelated = Files.createDirectory(directory.resolve(".tmp-notes"));
+        Path other = Files.createDirectory(directory.resolve("manual"));
+        Files.writeString(other.resolve("READY"), "manual");
+        CrashRawManager manager =
+                new CrashRawManager(
+                        directory,
+                        config,
+                        new AntiCrashLogger(temp.resolve("logs"), config.logging));
+        Path world = world();
+        Path first = manager.capture(world, "a57e99da-e16b-48f4-814f-f47c56644ba5");
+        age(first, -60);
+        Path latest = manager.capture(world, "b57e99da-e16b-48f4-814f-f47c56644ba5");
+        manager.verify(latest);
+        assertFalse(Files.exists(first));
+        assertTrue(Files.exists(unrelated));
+        assertTrue(Files.exists(other.resolve("READY")));
+    }
 }

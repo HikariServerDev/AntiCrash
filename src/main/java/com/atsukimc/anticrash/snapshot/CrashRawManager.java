@@ -17,6 +17,7 @@ public final class CrashRawManager {
     private static final long MAX_CHECKSUM_FILE_BYTES = 64L * 1024L * 1024L;
     private static final String UUID_PATTERN =
             "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+    private static final String COPY_ID = UUID_PATTERN + "(?:-[0-9]{1,19})?";
     private final Path directory;
     private final AntiCrashConfig config;
     private final AntiCrashLogger logger;
@@ -42,7 +43,7 @@ public final class CrashRawManager {
         try (var stream = Files.list(directory)) {
             for (Path path : stream.toList()) {
                 String name = path.getFileName().toString();
-                if (!name.startsWith(".tmp-")
+                if (!name.matches("\\.tmp-" + UUID_PATTERN)
                         || !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
                         || Files.isSymbolicLink(path)) continue;
                 SnapshotManager.deleteTree(path);
@@ -81,30 +82,31 @@ public final class CrashRawManager {
         }
         logger.normalKey("crashraw.saved", target);
         try {
-            retain();
+            retain(target);
         } catch (IOException exception) {
             logger.importantKey("crashraw.retention_failed", exception.getMessage());
         }
         return target;
     }
 
-    public synchronized void retain() throws IOException {
-        try (var stream = Files.list(directory)) {
-            var paths =
-                    stream.filter(path ->
-                                    Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
-                                            && !Files.isSymbolicLink(path))
-                            .filter(path -> !path.getFileName().toString().startsWith(".tmp-"))
-                            .sorted(Comparator.comparingLong(this::mtime).reversed())
-                            .toList();
-            for (int i = Math.max(1, config.snapshot.crashRawRetentionCount); i < paths.size(); i++)
-                SnapshotManager.deleteTree(paths.get(i));
+    public void retain() throws IOException {
+        retain(null);
+    }
+
+    private synchronized void retain(Path justCaptured) throws IOException {
+        // A timestamp tie or a clock adjustment must not evict the copy capture() returns.
+        int remaining = Math.max(1, config.snapshot.crashRawRetentionCount);
+        if (justCaptured != null) remaining--;
+        for (Path copy : committed()) {
+            if (copy.equals(justCaptured)) continue;
+            if (remaining > 0) remaining--;
+            else SnapshotManager.deleteTree(copy);
         }
     }
 
     /** Cheap presence check for a committed crash-raw copy; it does not re-hash the world. */
     public boolean contains(String id) {
-        if (id == null || !id.matches(UUID_PATTERN + "(?:-[0-9]{1,19})?")) return false;
+        if (id == null || !id.matches(COPY_ID)) return false;
         try {
             Path path = PathSafety.requireChild(directory, directory.resolve(id));
             return Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
@@ -116,7 +118,7 @@ public final class CrashRawManager {
     }
 
     public Path find(String id) throws IOException {
-        if (id == null || !id.matches(UUID_PATTERN + "(?:-[0-9]{1,19})?")) return null;
+        if (id == null || !id.matches(COPY_ID)) return null;
         Path path = PathSafety.requireChild(directory, directory.resolve(id));
         if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(path))
             return null;
@@ -228,7 +230,7 @@ public final class CrashRawManager {
             return stream.filter(path ->
                             Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
                                     && !Files.isSymbolicLink(path))
-                    .filter(path -> !path.getFileName().toString().startsWith(".tmp-"))
+                    .filter(path -> path.getFileName().toString().matches(COPY_ID))
                     .filter(path ->
                             Files.isRegularFile(path.resolve("READY"), LinkOption.NOFOLLOW_LINKS))
                     .sorted(Comparator.comparingLong(this::mtime).reversed())
