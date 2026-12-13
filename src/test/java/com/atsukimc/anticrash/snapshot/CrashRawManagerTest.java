@@ -123,6 +123,7 @@ class CrashRawManagerTest {
     void compactionLinksIdenticalFilesOfOlderCopiesToTheNewest() throws Exception {
         CrashRawManager manager = manager();
         Path world = world();
+        Files.writeString(world.resolve("region/r.0.0.mca.anticrash-link"), "independent data");
         Path older = manager.capture(world, "a57e99da-e16b-48f4-814f-f47c56644ba5");
         // Hide the older copy so the newer one is a full copy, as before deduplication existed.
         Path ready = older.resolve("READY");

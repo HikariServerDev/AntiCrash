@@ -309,6 +309,17 @@ public final class CrashRawManager {
         return linked;
     }
 
+    private static void replaceWithLink(Path keep, Path replace) throws IOException {
+        // Never delete an existing sibling: it may itself be part of the snapshot.
+        Path temporary = replace.resolveSibling(".anticrash-link-" + UUID.randomUUID());
+        Files.createLink(temporary, keep);
+        try {
+            AtomicFiles.moveAtomically(temporary, replace);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
+
     /**
      * Shares identical files between copies made before deduplication existed, oldest copies
      * pointing at the newest. The older file is replaced only when the newer file hashes to the
@@ -365,13 +376,7 @@ public final class CrashRawManager {
                                                 if (!digest.equals(Hashing.sha256(keep))) continue;
                                                 verified.add(entry.getKey());
                                             }
-                                            Path temporary =
-                                                    replace.resolveSibling(
-                                                            replace.getFileName()
-                                                                    + ".anticrash-link");
-                                            Files.deleteIfExists(temporary);
-                                            Files.createLink(temporary, keep);
-                                            AtomicFiles.moveAtomically(temporary, replace);
+                                            replaceWithLink(keep, replace);
                                             saved += size;
                                             files++;
                                         }
