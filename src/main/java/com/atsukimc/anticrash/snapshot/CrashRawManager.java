@@ -128,35 +128,11 @@ public final class CrashRawManager {
 
     public synchronized void verify(Path raw) throws IOException {
         Path root = PathSafety.requireChild(directory, raw);
-        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(root))
-            throw new IOException("Unsafe crash-raw directory");
-        Path checksumFile = root.resolve("checksums.sha256");
-        Path readyFile = root.resolve("READY");
-        if (!Files.isRegularFile(checksumFile, LinkOption.NOFOLLOW_LINKS)
-                || !Files.isRegularFile(readyFile, LinkOption.NOFOLLOW_LINKS))
-            throw new IOException("Crash-raw is incomplete");
-        if (Files.size(checksumFile) > MAX_CHECKSUM_FILE_BYTES || Files.size(readyFile) > 1024)
-            throw new IOException("Crash-raw integrity metadata is too large");
-        String ready = AtomicFiles.readText(readyFile, 1024L).trim();
-        if (!ready.equals(Hashing.sha256(checksumFile)))
-            throw new IOException("Crash-raw READY checksum mismatch");
-        Set<String> listed = new HashSet<>();
-        for (String line :
-                AtomicFiles.readText(checksumFile, MAX_CHECKSUM_FILE_BYTES).split("\\R", -1)) {
-            if (line.isBlank()) continue;
-            int separator = line.indexOf("  ");
-            if (separator <= 0) throw new IOException("Malformed crash-raw checksum line");
-            String digest = line.substring(0, separator).trim().toLowerCase(Locale.ROOT);
-            String relative = line.substring(separator + 2).trim().replace('\\', '/');
-            if (!digest.matches("[0-9a-f]{64}")
-                    || !relative.startsWith("world/")
-                    || !listed.add(relative))
-                throw new IOException("Invalid crash-raw checksum entry");
-            Path file = PathSafety.requireChild(root, root.resolve(relative));
-            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
-                    || Files.isSymbolicLink(file)
-                    || !digest.equals(Hashing.sha256(file)))
-                throw new IOException("Crash-raw checksum mismatch: " + relative);
+        Map<String, String> listed = readListing(root);
+        for (var entry : listed.entrySet()) {
+            Path file = root.resolve(entry.getKey());
+            if (!PathSafety.isRegularFile(file) || !entry.getValue().equals(Hashing.sha256(file)))
+                throw new IOException("Crash-raw checksum mismatch: " + entry.getKey());
         }
         try (var stream = Files.walk(root)) {
             for (Path path : stream.toList()) {
@@ -165,7 +141,7 @@ public final class CrashRawManager {
                 String relative = root.relativize(path).toString().replace('\\', '/');
                 if (!relative.equals("READY")
                         && !relative.equals("checksums.sha256")
-                        && !listed.contains(relative))
+                        && !listed.containsKey(relative))
                     throw new IOException("Unlisted crash-raw file: " + relative);
             }
         }
@@ -199,29 +175,42 @@ public final class CrashRawManager {
     /** Reads a committed copy's listing after checking it against READY; null if unusable. */
     private RawListing listing(Path root) {
         try {
-            Path checksumFile = root.resolve("checksums.sha256");
-            Path readyFile = root.resolve("READY");
-            if (!Files.isRegularFile(checksumFile, LinkOption.NOFOLLOW_LINKS)
-                    || !Files.isRegularFile(readyFile, LinkOption.NOFOLLOW_LINKS)) return null;
-            if (Files.size(checksumFile) > MAX_CHECKSUM_FILE_BYTES || Files.size(readyFile) > 1024)
-                return null;
-            if (!AtomicFiles.readText(readyFile, 1024L).trim().equals(Hashing.sha256(checksumFile)))
-                return null;
-            Map<String, String> digests = new HashMap<>();
-            for (String line :
-                    AtomicFiles.readText(checksumFile, MAX_CHECKSUM_FILE_BYTES).split("\\R", -1)) {
-                if (line.isBlank()) continue;
-                int separator = line.indexOf("  ");
-                if (separator <= 0) return null;
-                String digest = line.substring(0, separator).trim().toLowerCase(Locale.ROOT);
-                String relative = line.substring(separator + 2).trim().replace('\\', '/');
-                if (!digest.matches("[0-9a-f]{64}") || !relative.startsWith("world/")) return null;
-                digests.put(relative, digest);
-            }
-            return new RawListing(root, digests);
+            return new RawListing(root, readListing(root));
         } catch (IOException exception) {
             return null;
         }
+    }
+
+    private static Map<String, String> readListing(Path root) throws IOException {
+        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(root))
+            throw new IOException("Unsafe crash-raw directory");
+        Path checksumFile = root.resolve("checksums.sha256");
+        Path readyFile = root.resolve("READY");
+        if (!Files.isRegularFile(checksumFile, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isRegularFile(readyFile, LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Crash-raw is incomplete");
+        if (Files.size(checksumFile) > MAX_CHECKSUM_FILE_BYTES || Files.size(readyFile) > 1024)
+            throw new IOException("Crash-raw integrity metadata is too large");
+        String ready = AtomicFiles.readText(readyFile, 1024L).trim();
+        if (!ready.equals(Hashing.sha256(checksumFile)))
+            throw new IOException("Crash-raw READY checksum mismatch");
+        Map<String, String> digests = new HashMap<>();
+        try (var reader = AtomicFiles.boundedTextReader(checksumFile, MAX_CHECKSUM_FILE_BYTES)) {
+            String line;
+            while ((line = ChecksumPaths.readChecksumLine(reader)) != null) {
+                if (line.isBlank()) continue;
+                int separator = line.indexOf("  ");
+                if (separator <= 0) throw new IOException("Malformed crash-raw checksum line");
+                String digest = line.substring(0, separator).trim().toLowerCase(Locale.ROOT);
+                String relative = line.substring(separator + 2).replace('\\', '/');
+                if (!digest.matches("[0-9a-f]{64}")
+                        || !relative.startsWith("world/")
+                        || digests.putIfAbsent(relative, digest) != null)
+                    throw new IOException("Invalid crash-raw checksum entry");
+                ChecksumPaths.safeRelative(root, relative);
+            }
+        }
+        return digests;
     }
 
     /** Committed copies, newest first. */
@@ -357,13 +346,11 @@ public final class CrashRawManager {
                                                             canonical.root,
                                                             LinkOption.NOFOLLOW_LINKS)) break;
                                             Path keep =
-                                                    PathSafety.requireChild(
-                                                            canonical.root,
-                                                            canonical.root.resolve(entry.getKey()));
+                                                    ChecksumPaths.safeRelative(
+                                                            canonical.root, entry.getKey());
                                             Path replace =
-                                                    PathSafety.requireChild(
-                                                            older.root,
-                                                            older.root.resolve(entry.getKey()));
+                                                    ChecksumPaths.safeRelative(
+                                                            older.root, entry.getKey());
                                             if (!Files.isRegularFile(
                                                             keep, LinkOption.NOFOLLOW_LINKS)
                                                     || !Files.isRegularFile(
