@@ -23,9 +23,13 @@ public final class WorldLocator {
             try (StringReader reader =
                     new StringReader(AtomicFiles.readText(properties, 1024L * 1024L))) {
                 values.load(reader);
+            } catch (IllegalArgumentException malformed) {
+                throw new IOException("Malformed server.properties", malformed);
             }
-            String configured = values.getProperty("level-name");
-            if (configured != null && !configured.isBlank()) levelName = configured.trim();
+            // An explicit blank or ambiguous name must never redirect recovery to "world".
+            levelName = values.getProperty("level-name", levelName);
+            if (levelName.isBlank() || !levelName.equals(levelName.strip()))
+                throw new IOException("Blank or ambiguous level-name");
         }
         Path root = gameDir.toAbsolutePath().normalize();
         final Path world;
@@ -37,6 +41,8 @@ public final class WorldLocator {
         if (!world.startsWith(root) || world.equals(root))
             throw new IOException("level-name escapes the server root: " + levelName);
         Path relative = root.relativize(world);
+        if (relative.getName(0).toString().equalsIgnoreCase(".anticrash"))
+            throw new IOException("World overlaps AntiCrash storage: " + world);
         Path current = root;
         for (Path part : relative) {
             current = current.resolve(part);

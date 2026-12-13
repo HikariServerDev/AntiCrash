@@ -7,7 +7,6 @@ import com.atsukimc.anticrash.util.AtomicFiles;
 import com.atsukimc.anticrash.util.Hashing;
 import com.atsukimc.anticrash.util.PathSafety;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.file.Files;
@@ -396,12 +395,12 @@ public final class CheckpointStore {
         String manifestDigest = null;
         try (var reader = AtomicFiles.boundedTextReader(checksumFile, 64L * 1024L * 1024L)) {
             String line;
-            while ((line = readChecksumLine(reader)) != null) {
+            while ((line = ChecksumPaths.readChecksumLine(reader)) != null) {
                 if (line.isBlank()) continue;
                 int separator = line.indexOf("  ");
                 if (separator <= 0) throw new IOException("Malformed checkpoint lineage checksum");
                 String digest = line.substring(0, separator).trim().toLowerCase(Locale.ROOT);
-                String relative = line.substring(separator + 2).trim().replace('\\', '/');
+                String relative = line.substring(separator + 2).replace('\\', '/');
                 if (!digest.matches("[0-9a-f]{64}"))
                     throw new IOException("Malformed checkpoint lineage digest");
                 if (relative.equals("manifest.json")) {
@@ -469,7 +468,7 @@ public final class CheckpointStore {
                     AtomicFiles.boundedTextReader(
                             root.resolve("checksums.sha256"), 64L * 1024 * 1024)) {
                 String line;
-                while ((line = readChecksumLine(reader)) != null) {
+                while ((line = ChecksumPaths.readChecksumLine(reader)) != null) {
                     int separator = line.indexOf("  ");
                     if (separator > 0)
                         payload.put(
@@ -557,15 +556,15 @@ public final class CheckpointStore {
         Map<String, DestinationMetadata> destinationMetadata = new HashMap<>();
         try (var reader = AtomicFiles.boundedTextReader(checksums, 64L * 1024L * 1024L)) {
             String line;
-            while ((line = readChecksumLine(reader)) != null) {
+            while ((line = ChecksumPaths.readChecksumLine(reader)) != null) {
                 if (line.isBlank()) continue;
                 int separator = line.indexOf("  ");
                 if (separator <= 0) throw new IOException("Malformed checksum line");
                 String digest = line.substring(0, separator).trim();
                 if (!digest.matches("[0-9a-fA-F]{64}"))
                     throw new IOException("Malformed checksum digest");
-                String relative = line.substring(separator + 2).trim().replace('\\', '/');
-                Path file = safeRelative(normalized, relative);
+                String relative = line.substring(separator + 2).replace('\\', '/');
+                Path file = ChecksumPaths.safeRelative(normalized, relative);
                 // safeRelative above already rejects READY and checksums.sha256 themselves.
                 if (!listed.add(relative))
                     throw new IOException("Duplicate checksum path: " + relative);
@@ -681,19 +680,19 @@ public final class CheckpointStore {
         List<String> payloadLines = new ArrayList<>();
         try (var reader = AtomicFiles.boundedTextReader(checksumFile, 64L * 1024L * 1024L)) {
             String line;
-            while ((line = readChecksumLine(reader)) != null) {
+            while ((line = ChecksumPaths.readChecksumLine(reader)) != null) {
                 if (line.isBlank()) continue;
                 int separator = line.indexOf("  ");
                 if (separator <= 0) throw new IOException("Malformed checkpoint recovery checksum");
                 String digest = line.substring(0, separator).trim().toLowerCase(Locale.ROOT);
-                String relative = line.substring(separator + 2).trim().replace('\\', '/');
+                String relative = line.substring(separator + 2).replace('\\', '/');
                 if (!digest.matches("[0-9a-f]{64}")
                         || relative.equals("READY")
                         || relative.equals("checksums.sha256")
                         || digests.putIfAbsent(relative, digest) != null) {
                     throw new IOException("Invalid checkpoint recovery checksum entry");
                 }
-                safeRelative(normalized, relative);
+                ChecksumPaths.safeRelative(normalized, relative);
                 if (!relative.equals("manifest.json")) payloadLines.add(digest + "  " + relative);
             }
         }
@@ -963,39 +962,6 @@ public final class CheckpointStore {
         return Hashing.sha256(file);
     }
 
-    private static String readChecksumLine(BufferedReader reader) throws IOException {
-        StringBuilder line = new StringBuilder(128);
-        int character;
-        while ((character = reader.read()) != -1) {
-            if (character == '\n') break;
-            if (character != '\r') line.append((char) character);
-            if (line.length() > 8192) throw new IOException("Oversized checksum line");
-        }
-        return character == -1 && line.isEmpty() ? null : line.toString();
-    }
-
-    private static Path safeRelative(Path root, String relative) throws IOException {
-        if (relative == null
-                || relative.isBlank()
-                || relative.equals("READY")
-                || relative.equals("checksums.sha256")) {
-            throw new IOException("Unsafe checkpoint path: " + relative);
-        }
-        final Path parsed;
-        try {
-            parsed = Path.of(relative.replace('\\', '/'));
-        } catch (RuntimeException exception) {
-            throw new IOException("Unsafe checkpoint path: " + relative, exception);
-        }
-        if (parsed.isAbsolute()) throw new IOException("Unsafe checkpoint path: " + relative);
-        for (Path part : parsed) {
-            String name = part.toString();
-            if (name.equals(".") || name.equals(".."))
-                throw new IOException("Unsafe checkpoint path: " + relative);
-        }
-        return PathSafety.requireChild(root, root.resolve(parsed));
-    }
-
     private static void rethrowIfInterrupted(IOException exception) throws IOException {
         if (exception instanceof InterruptedIOException || Thread.currentThread().isInterrupted()) {
             throw exception;
@@ -1149,7 +1115,7 @@ public final class CheckpointStore {
                 throw new IOException("Invalid world file metadata in manifest");
             }
             String relative = snapshot.path.replace('\\', '/');
-            safeRelative(checkpoint.resolve("world"), relative);
+            ChecksumPaths.safeRelative(checkpoint.resolve("world"), relative);
             if (!manifestPaths.add(relative))
                 throw new IOException("Duplicate world file metadata: " + relative);
             String digest = digests.get("world/" + relative);
@@ -1256,7 +1222,7 @@ public final class CheckpointStore {
                 throw new IOException("Invalid checkpoint generation file set");
             }
             String path = entry.path.replace('\\', '/');
-            safeRelative(checkpoint.resolve("world"), path);
+            ChecksumPaths.safeRelative(checkpoint.resolve("world"), path);
             GenerationFileState state;
             try {
                 state = GenerationFileState.valueOf(entry.state);

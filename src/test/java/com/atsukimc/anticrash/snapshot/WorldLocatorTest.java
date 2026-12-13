@@ -43,4 +43,20 @@ class WorldLocatorTest {
 
         assertThrows(IOException.class, () -> WorldLocator.resolve(temp));
     }
+
+    @Test
+    void rejectsInternalStorageEvenAfterNormalization() throws Exception {
+        for (String name : new String[] {".anticrash", "worlds/../.anticrash/checkpoints"}) {
+            Files.writeString(temp.resolve("server.properties"), "level-name=" + name);
+            assertThrows(IOException.class, () -> WorldLocator.resolve(temp), name);
+        }
+    }
+
+    @Test
+    void malformedPropertiesAndBlankNamesFailClosed() throws Exception {
+        for (String name : new String[] {"", "\\uZZZZ"}) {
+            Files.writeString(temp.resolve("server.properties"), "level-name=" + name);
+            assertThrows(IOException.class, () -> WorldLocator.resolve(temp), name);
+        }
+    }
 }

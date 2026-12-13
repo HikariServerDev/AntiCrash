@@ -1,6 +1,6 @@
 # AntiCrash
 
-**Minecraft Fabric server mod** · AtsukiMC · **v1.1.0** · **LGPL-3.0-only**
+**Minecraft Fabric server mod** · AtsukiMC · **v1.2.0** · **LGPL-3.0-only**
 
 [Read this in Japanese](README-ja.md)
 
@@ -12,12 +12,12 @@ Recovery coverage varies by Minecraft version and installed mods. `OPTIMIZED` us
 
 ### Installation
 
-Download the JAR for the exact Minecraft version from [Release 1.1.0](https://github.com/HikariServerDev/AntiCrash/releases/tag/1.1.0). Install the Mod on the server; clients can join with a Vanilla client. Fabric API is optional. Install a compatible Carpet version for FakePlayer integration.
+Download the JAR for the exact Minecraft version from [Release 1.2.0](https://github.com/HikariServerDev/AntiCrash/releases/tag/1.2.0). Install the Mod on the server; clients can join with a Vanilla client. Fabric API is optional. Install a compatible Carpet version for FakePlayer integration.
 
 | Component | File name | Location |
 | --- | --- | --- |
-| Mod | `AntiCrash-1.1.0+mc<VERSION>.jar` | Server `mods/` folder |
-| Supervisor (optional) | `AntiCrash-Supervisor-1.1.0+mc<VERSION>.jar` | Server directory, outside `mods/` |
+| Mod | `AntiCrash-1.2.0+mc<VERSION>.jar` | Server `mods/` folder |
+| Supervisor (optional) | `AntiCrash-Supervisor-1.2.0+mc<VERSION>.jar` | Server directory, outside `mods/` |
 
 ### Supported versions
 
@@ -60,7 +60,7 @@ Use `/ac status` to view progress, `/ac start` to resume game time, `/ac checkpo
 The optional Supervisor monitors Minecraft and can restart it in the same console after a crash or controlled restart. Start it with the server command after `--`; for example:
 
 ```sh
-java -jar AntiCrash-Supervisor-1.1.0+mc1.18.2.jar --workdir /path/to/server -- java -jar fabric-server-launch.jar nogui
+java -jar AntiCrash-Supervisor-1.2.0+mc1.18.2.jar --workdir /path/to/server -- java -jar fabric-server-launch.jar nogui
 ```
 
 The license is GNU Lesser General Public License v3.0 only (LGPL-3.0-only).
@@ -145,7 +145,7 @@ The following list covers all 156 configuration keys, including the schema versi
 | --- | --- | --- |
 | `commands.help_permission_level` | `4` | Permission level for `/ac help`. |
 | `commands.status_permission_level` | `4` | Permission level for status commands. |
-| `commands.start_permission_level` | `0` | Permission level for `/ac start`; `0` allows everyone. |
+| `commands.start_permission_level` | `0` | Required for both `/ac start` and `/ac recovery start`. The latter also requires recovery permission. |
 | `commands.start_force_permission_level` | `4` | Permission level for `/ac start --force`. |
 | `commands.freeze_permission_level` | `4` | Permission level for `/ac freeze`. |
 | `commands.checkpoint_permission_level` | `4` | Permission level for checkpoint commands. |

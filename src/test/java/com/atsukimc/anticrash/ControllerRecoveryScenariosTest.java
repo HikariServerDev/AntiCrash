@@ -2,6 +2,7 @@ package com.atsukimc.anticrash;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.atsukimc.anticrash.command.AntiCrashCommand;
 import com.atsukimc.anticrash.config.AntiCrashConfig;
 import com.atsukimc.anticrash.core.*;
 import com.atsukimc.anticrash.recovery.PreWorldDecisionInput;
@@ -21,6 +22,21 @@ class ControllerRecoveryScenariosTest {
     private AntiCrashController open() {
         return new AntiCrashController(
                 temp, temp.resolve("config"), (p, t, a) -> PreWorldDecisionInput.Answer.CONTINUE);
+    }
+
+    @Test
+    void recoveryStartUsesTheSamePermissionChecksAsDirectStart() {
+        var dispatcher =
+                new com.mojang.brigadier.CommandDispatcher<
+                        net.minecraft.commands.CommandSourceStack>();
+        AntiCrashCommand.register(dispatcher, open());
+        var root = dispatcher.getRoot().getChild("ac");
+        var direct = root.getChild("start");
+        var alias = root.getChild("recovery").getChild("start");
+        assertSame(direct.getRequirement(), alias.getRequirement());
+        assertSame(
+                direct.getChild("--force").getRequirement(),
+                alias.getChild("--force").getRequirement());
     }
 
     private static Object get(Object target, String name) throws Exception {

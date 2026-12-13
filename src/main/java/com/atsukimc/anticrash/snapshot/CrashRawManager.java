@@ -17,6 +17,7 @@ public final class CrashRawManager {
     private static final long MAX_CHECKSUM_FILE_BYTES = 64L * 1024L * 1024L;
     private static final String UUID_PATTERN =
             "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+    private static final String COPY_ID = UUID_PATTERN + "(?:-[0-9]{1,19})?";
     private final Path directory;
     private final AntiCrashConfig config;
     private final AntiCrashLogger logger;
@@ -42,7 +43,7 @@ public final class CrashRawManager {
         try (var stream = Files.list(directory)) {
             for (Path path : stream.toList()) {
                 String name = path.getFileName().toString();
-                if (!name.startsWith(".tmp-")
+                if (!name.matches("\\.tmp-" + UUID_PATTERN)
                         || !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
                         || Files.isSymbolicLink(path)) continue;
                 SnapshotManager.deleteTree(path);
@@ -81,30 +82,31 @@ public final class CrashRawManager {
         }
         logger.normalKey("crashraw.saved", target);
         try {
-            retain();
+            retain(target);
         } catch (IOException exception) {
             logger.importantKey("crashraw.retention_failed", exception.getMessage());
         }
         return target;
     }
 
-    public synchronized void retain() throws IOException {
-        try (var stream = Files.list(directory)) {
-            var paths =
-                    stream.filter(path ->
-                                    Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
-                                            && !Files.isSymbolicLink(path))
-                            .filter(path -> !path.getFileName().toString().startsWith(".tmp-"))
-                            .sorted(Comparator.comparingLong(this::mtime).reversed())
-                            .toList();
-            for (int i = Math.max(1, config.snapshot.crashRawRetentionCount); i < paths.size(); i++)
-                SnapshotManager.deleteTree(paths.get(i));
+    public void retain() throws IOException {
+        retain(null);
+    }
+
+    private synchronized void retain(Path justCaptured) throws IOException {
+        // A timestamp tie or a clock adjustment must not evict the copy capture() returns.
+        int remaining = Math.max(1, config.snapshot.crashRawRetentionCount);
+        if (justCaptured != null) remaining--;
+        for (Path copy : committed()) {
+            if (copy.equals(justCaptured)) continue;
+            if (remaining > 0) remaining--;
+            else SnapshotManager.deleteTree(copy);
         }
     }
 
     /** Cheap presence check for a committed crash-raw copy; it does not re-hash the world. */
     public boolean contains(String id) {
-        if (id == null || !id.matches(UUID_PATTERN + "(?:-[0-9]{1,19})?")) return false;
+        if (id == null || !id.matches(COPY_ID)) return false;
         try {
             Path path = PathSafety.requireChild(directory, directory.resolve(id));
             return Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
@@ -116,7 +118,7 @@ public final class CrashRawManager {
     }
 
     public Path find(String id) throws IOException {
-        if (id == null || !id.matches(UUID_PATTERN + "(?:-[0-9]{1,19})?")) return null;
+        if (id == null || !id.matches(COPY_ID)) return null;
         Path path = PathSafety.requireChild(directory, directory.resolve(id));
         if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(path))
             return null;
@@ -126,35 +128,11 @@ public final class CrashRawManager {
 
     public synchronized void verify(Path raw) throws IOException {
         Path root = PathSafety.requireChild(directory, raw);
-        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(root))
-            throw new IOException("Unsafe crash-raw directory");
-        Path checksumFile = root.resolve("checksums.sha256");
-        Path readyFile = root.resolve("READY");
-        if (!Files.isRegularFile(checksumFile, LinkOption.NOFOLLOW_LINKS)
-                || !Files.isRegularFile(readyFile, LinkOption.NOFOLLOW_LINKS))
-            throw new IOException("Crash-raw is incomplete");
-        if (Files.size(checksumFile) > MAX_CHECKSUM_FILE_BYTES || Files.size(readyFile) > 1024)
-            throw new IOException("Crash-raw integrity metadata is too large");
-        String ready = AtomicFiles.readText(readyFile, 1024L).trim();
-        if (!ready.equals(Hashing.sha256(checksumFile)))
-            throw new IOException("Crash-raw READY checksum mismatch");
-        Set<String> listed = new HashSet<>();
-        for (String line :
-                AtomicFiles.readText(checksumFile, MAX_CHECKSUM_FILE_BYTES).split("\\R", -1)) {
-            if (line.isBlank()) continue;
-            int separator = line.indexOf("  ");
-            if (separator <= 0) throw new IOException("Malformed crash-raw checksum line");
-            String digest = line.substring(0, separator).trim().toLowerCase(Locale.ROOT);
-            String relative = line.substring(separator + 2).trim().replace('\\', '/');
-            if (!digest.matches("[0-9a-f]{64}")
-                    || !relative.startsWith("world/")
-                    || !listed.add(relative))
-                throw new IOException("Invalid crash-raw checksum entry");
-            Path file = PathSafety.requireChild(root, root.resolve(relative));
-            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
-                    || Files.isSymbolicLink(file)
-                    || !digest.equals(Hashing.sha256(file)))
-                throw new IOException("Crash-raw checksum mismatch: " + relative);
+        Map<String, String> listed = readListing(root);
+        for (var entry : listed.entrySet()) {
+            Path file = root.resolve(entry.getKey());
+            if (!PathSafety.isRegularFile(file) || !entry.getValue().equals(Hashing.sha256(file)))
+                throw new IOException("Crash-raw checksum mismatch: " + entry.getKey());
         }
         try (var stream = Files.walk(root)) {
             for (Path path : stream.toList()) {
@@ -163,7 +141,7 @@ public final class CrashRawManager {
                 String relative = root.relativize(path).toString().replace('\\', '/');
                 if (!relative.equals("READY")
                         && !relative.equals("checksums.sha256")
-                        && !listed.contains(relative))
+                        && !listed.containsKey(relative))
                     throw new IOException("Unlisted crash-raw file: " + relative);
             }
         }
@@ -197,29 +175,42 @@ public final class CrashRawManager {
     /** Reads a committed copy's listing after checking it against READY; null if unusable. */
     private RawListing listing(Path root) {
         try {
-            Path checksumFile = root.resolve("checksums.sha256");
-            Path readyFile = root.resolve("READY");
-            if (!Files.isRegularFile(checksumFile, LinkOption.NOFOLLOW_LINKS)
-                    || !Files.isRegularFile(readyFile, LinkOption.NOFOLLOW_LINKS)) return null;
-            if (Files.size(checksumFile) > MAX_CHECKSUM_FILE_BYTES || Files.size(readyFile) > 1024)
-                return null;
-            if (!AtomicFiles.readText(readyFile, 1024L).trim().equals(Hashing.sha256(checksumFile)))
-                return null;
-            Map<String, String> digests = new HashMap<>();
-            for (String line :
-                    AtomicFiles.readText(checksumFile, MAX_CHECKSUM_FILE_BYTES).split("\\R", -1)) {
-                if (line.isBlank()) continue;
-                int separator = line.indexOf("  ");
-                if (separator <= 0) return null;
-                String digest = line.substring(0, separator).trim().toLowerCase(Locale.ROOT);
-                String relative = line.substring(separator + 2).trim().replace('\\', '/');
-                if (!digest.matches("[0-9a-f]{64}") || !relative.startsWith("world/")) return null;
-                digests.put(relative, digest);
-            }
-            return new RawListing(root, digests);
+            return new RawListing(root, readListing(root));
         } catch (IOException exception) {
             return null;
         }
+    }
+
+    private static Map<String, String> readListing(Path root) throws IOException {
+        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(root))
+            throw new IOException("Unsafe crash-raw directory");
+        Path checksumFile = root.resolve("checksums.sha256");
+        Path readyFile = root.resolve("READY");
+        if (!Files.isRegularFile(checksumFile, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isRegularFile(readyFile, LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Crash-raw is incomplete");
+        if (Files.size(checksumFile) > MAX_CHECKSUM_FILE_BYTES || Files.size(readyFile) > 1024)
+            throw new IOException("Crash-raw integrity metadata is too large");
+        String ready = AtomicFiles.readText(readyFile, 1024L).trim();
+        if (!ready.equals(Hashing.sha256(checksumFile)))
+            throw new IOException("Crash-raw READY checksum mismatch");
+        Map<String, String> digests = new HashMap<>();
+        try (var reader = AtomicFiles.boundedTextReader(checksumFile, MAX_CHECKSUM_FILE_BYTES)) {
+            String line;
+            while ((line = ChecksumPaths.readChecksumLine(reader)) != null) {
+                if (line.isBlank()) continue;
+                int separator = line.indexOf("  ");
+                if (separator <= 0) throw new IOException("Malformed crash-raw checksum line");
+                String digest = line.substring(0, separator).trim().toLowerCase(Locale.ROOT);
+                String relative = line.substring(separator + 2).replace('\\', '/');
+                if (!digest.matches("[0-9a-f]{64}")
+                        || !relative.startsWith("world/")
+                        || digests.putIfAbsent(relative, digest) != null)
+                    throw new IOException("Invalid crash-raw checksum entry");
+                ChecksumPaths.safeRelative(root, relative);
+            }
+        }
+        return digests;
     }
 
     /** Committed copies, newest first. */
@@ -228,7 +219,7 @@ public final class CrashRawManager {
             return stream.filter(path ->
                             Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
                                     && !Files.isSymbolicLink(path))
-                    .filter(path -> !path.getFileName().toString().startsWith(".tmp-"))
+                    .filter(path -> path.getFileName().toString().matches(COPY_ID))
                     .filter(path ->
                             Files.isRegularFile(path.resolve("READY"), LinkOption.NOFOLLOW_LINKS))
                     .sorted(Comparator.comparingLong(this::mtime).reversed())
@@ -307,6 +298,17 @@ public final class CrashRawManager {
         return linked;
     }
 
+    private static void replaceWithLink(Path keep, Path replace) throws IOException {
+        // Never delete an existing sibling: it may itself be part of the snapshot.
+        Path temporary = replace.resolveSibling(".anticrash-link-" + UUID.randomUUID());
+        Files.createLink(temporary, keep);
+        try {
+            AtomicFiles.moveAtomically(temporary, replace);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
+
     /**
      * Shares identical files between copies made before deduplication existed, oldest copies
      * pointing at the newest. The older file is replaced only when the newer file hashes to the
@@ -344,13 +346,11 @@ public final class CrashRawManager {
                                                             canonical.root,
                                                             LinkOption.NOFOLLOW_LINKS)) break;
                                             Path keep =
-                                                    PathSafety.requireChild(
-                                                            canonical.root,
-                                                            canonical.root.resolve(entry.getKey()));
+                                                    ChecksumPaths.safeRelative(
+                                                            canonical.root, entry.getKey());
                                             Path replace =
-                                                    PathSafety.requireChild(
-                                                            older.root,
-                                                            older.root.resolve(entry.getKey()));
+                                                    ChecksumPaths.safeRelative(
+                                                            older.root, entry.getKey());
                                             if (!Files.isRegularFile(
                                                             keep, LinkOption.NOFOLLOW_LINKS)
                                                     || !Files.isRegularFile(
@@ -363,13 +363,7 @@ public final class CrashRawManager {
                                                 if (!digest.equals(Hashing.sha256(keep))) continue;
                                                 verified.add(entry.getKey());
                                             }
-                                            Path temporary =
-                                                    replace.resolveSibling(
-                                                            replace.getFileName()
-                                                                    + ".anticrash-link");
-                                            Files.deleteIfExists(temporary);
-                                            Files.createLink(temporary, keep);
-                                            AtomicFiles.moveAtomically(temporary, replace);
+                                            replaceWithLink(keep, replace);
                                             saved += size;
                                             files++;
                                         }

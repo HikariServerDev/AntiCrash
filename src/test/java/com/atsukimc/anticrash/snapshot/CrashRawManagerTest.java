@@ -123,6 +123,7 @@ class CrashRawManagerTest {
     void compactionLinksIdenticalFilesOfOlderCopiesToTheNewest() throws Exception {
         CrashRawManager manager = manager();
         Path world = world();
+        Files.writeString(world.resolve("region/r.0.0.mca.anticrash-link"), "independent data");
         Path older = manager.capture(world, "a57e99da-e16b-48f4-814f-f47c56644ba5");
         // Hide the older copy so the newer one is a full copy, as before deduplication existed.
         Path ready = older.resolve("READY");
@@ -144,5 +145,56 @@ class CrashRawManagerTest {
                         newer.resolve("world/region/r.0.0.mca")));
         manager.verify(older);
         manager.verify(newer);
+    }
+
+    @Test
+    void retentionProtectsNewCaptureAndIgnoresUnmanagedDirectories() throws Exception {
+        AntiCrashConfig config = new AntiCrashConfig();
+        config.snapshot.crashRawRetentionCount = 1;
+        Path directory = Files.createDirectory(temp.resolve("raw"));
+        Path unrelated = Files.createDirectory(directory.resolve(".tmp-notes"));
+        Path other = Files.createDirectory(directory.resolve("manual"));
+        Files.writeString(other.resolve("READY"), "manual");
+        CrashRawManager manager =
+                new CrashRawManager(
+                        directory,
+                        config,
+                        new AntiCrashLogger(temp.resolve("logs"), config.logging));
+        Path world = world();
+        Path first = manager.capture(world, "a57e99da-e16b-48f4-814f-f47c56644ba5");
+        age(first, -60);
+        Path latest = manager.capture(world, "b57e99da-e16b-48f4-814f-f47c56644ba5");
+        manager.verify(latest);
+        assertFalse(Files.exists(first));
+        assertTrue(Files.exists(unrelated));
+        assertTrue(Files.exists(other.resolve("READY")));
+    }
+
+    @Test
+    void rejectsSymlinkedParentsBeforeAccessingPayloads() throws Exception {
+        Path root = Files.createDirectory(temp.resolve("raw"));
+        Files.createSymbolicLink(root.resolve("world"), world());
+        assertThrows(IOException.class, () -> ChecksumPaths.safeRelative(root, "world/level.dat"));
+    }
+
+    @Test
+    void rejectsASecondChecksumThatAliasesAnExistingFile() throws Exception {
+        AntiCrashConfig config = new AntiCrashConfig();
+        CrashRawManager manager =
+                new CrashRawManager(
+                        temp.resolve("raw"),
+                        config,
+                        new AntiCrashLogger(temp.resolve("logs"), config.logging));
+        Path world = Files.createDirectory(temp.resolve("world"));
+        Files.writeString(world.resolve("level.dat"), "level");
+        Path raw = manager.capture(world, "a57e99da-e16b-48f4-814f-f47c56644ba5");
+        Path list = raw.resolve("checksums.sha256");
+        String original = Files.readString(list);
+        for (String alias : new String[] {"world/../world/", "world//", "world/./"}) {
+            Files.writeString(list, original + "\n" + original.replace("world/", alias));
+            Files.writeString(
+                    raw.resolve("READY"), com.atsukimc.anticrash.util.Hashing.sha256(list));
+            assertThrows(IOException.class, () -> manager.verify(raw), alias);
+        }
     }
 }
