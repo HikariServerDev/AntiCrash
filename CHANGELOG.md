@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0 — recovery safeguards
+
+- Require the configured start permission for both start commands. The recovery alias also requires recovery permission.
+- Reject blank and ambiguous world names, malformed server properties and worlds inside AntiCrash storage.
+- Check snapshot paths before reading files and stream crash-raw checksum lists with bounded line lengths.
+- Preserve the newest crash-raw copy across clock changes and protect unrelated directories and existing files during cleanup and deduplication.
+
 ## 1.1.0 — simpler multi-version maintenance
 
 - Consolidate Stonecutter version branches and simplify imports across the supported Minecraft versions ([PR #20](https://github.com/HikariServerDev/AntiCrash/pull/20)).
