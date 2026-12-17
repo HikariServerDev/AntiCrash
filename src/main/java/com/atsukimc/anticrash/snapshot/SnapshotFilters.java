@@ -16,8 +16,7 @@ public final class SnapshotFilters {
             NESTED_PLAYERS
                     ? List.of("playerdata", "stats", "advancements", "session.lock", "players")
                     : List.of("playerdata", "stats", "advancements", "session.lock");
-    private static final Pattern OLD_WRITER =
-            Pattern.compile("1[.](0[.](?:[0-9]|10)|[12][.]0)");
+    private static final Pattern OLD_WRITER = Pattern.compile("1[.](0[.](?:[0-9]|10)|[12][.]0)");
 
     /** These files stay with the live world unless a separate player snapshot opts in. */
     public static boolean excluded(String relative) {
