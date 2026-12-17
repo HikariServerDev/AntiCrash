@@ -2,6 +2,8 @@ package com.atsukimc.anticrash.snapshot.logical;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -13,10 +15,14 @@ import com.atsukimc.anticrash.snapshot.SnapshotFile;
 import com.atsukimc.anticrash.snapshot.SnapshotResult;
 import com.atsukimc.anticrash.util.VersionChunkPos;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.TheEndGatewayBlockEntity;
 import net.minecraft.world.level.chunk.storage.RegionFile;
 
 import java.io.DataOutputStream;
@@ -216,9 +222,16 @@ class LogicalDeltaMaterializerTest {
         writeRegion(parent.resolve(end), "region", chunk, marker("old"));
         Path sibling = Path.of(end, "region", "r.-2.0.mca.anticrash-cow");
         Files.writeString(parent.resolve(sibling), "unrelated");
-        CompoundTag gateway = new CompoundTag();
-        gateway.putString("id", "minecraft:end_gateway");
-        gateway.putIntArray("exit_portal", new int[] {-874, 76, 1132});
+        // Vanilla changed both the tag name and the coordinate encoding across releases.
+        BlockPos position = new BlockPos(-521, 80, 116);
+        BlockPos exit = new BlockPos(-874, 76, 1132);
+        var state = Blocks.END_GATEWAY.defaultBlockState();
+        var entity = new TheEndGatewayBlockEntity(position, state);
+        entity.setExitPosition(exit, true);
+        CompoundTag gateway = saveGateway(entity);
+        entity.setExitPosition(exit.above(), true);
+        assertNotEquals(
+                gateway, saveGateway(entity), "A one-block change must affect the saved exit");
         ListTag blockEntities = new ListTag();
         blockEntities.add(gateway);
         CompoundTag updated = new CompoundTag();
@@ -231,9 +244,28 @@ class LogicalDeltaMaterializerTest {
         delta.exact = true;
         delta.addChunk(changed);
         LogicalDeltaMaterializer.materialize(parent, result, Map.of(), delta);
-        assertEquals(updated, readRegion(result.resolve(end), "region", chunk));
+        CompoundTag stored = readRegion(result.resolve(end), "region", chunk);
+        assertEquals(updated, stored);
+        var payload = VersionNbt.getCompound(VersionNbt.list(stored, "block_entities", 10), 0);
+        //? if <=1.20.4 {
+        /*var restored = BlockEntity.loadStatic(position, state, payload);
+        *///?} else {
+        var restored =
+                BlockEntity.loadStatic(
+                        position, state, payload, net.minecraft.core.RegistryAccess.EMPTY);
+        //?}
+        assertEquals(
+                gateway, saveGateway(assertInstanceOf(TheEndGatewayBlockEntity.class, restored)));
         assertEquals(marker("old"), readRegion(parent.resolve(end), "region", chunk));
         assertEquals("unrelated", Files.readString(result.resolve(sibling)));
+    }
+
+    private static CompoundTag saveGateway(TheEndGatewayBlockEntity gateway) {
+        //? if <=1.20.4 {
+        /*return gateway.saveWithFullMetadata();
+        *///?} else {
+        return gateway.saveWithFullMetadata(net.minecraft.core.RegistryAccess.EMPTY);
+        //?}
     }
 
     @Test
