@@ -273,42 +273,32 @@ public final class SupervisorMain {
         ArrayList<String> redacted = new ArrayList<>(command.size());
         boolean redactNext = false;
         for (String argument : command) {
+            int equals = argument.indexOf('=');
+            String key = equals > 0 ? argument.substring(0, equals) : argument;
+            boolean sensitive = containsSensitiveName(key);
             if (redactNext) {
                 redacted.add("<redacted>");
-                redactNext = false;
-                continue;
-            }
-            String lower = argument.toLowerCase(java.util.Locale.ROOT);
-            if (isSensitiveOption(lower)) {
-                redacted.add(argument);
-                redactNext = true;
-                continue;
-            }
-            int equals = argument.indexOf('=');
-            if (equals > 0 && containsSensitiveName(lower.substring(0, equals))) {
-                redacted.add(argument.substring(0, equals + 1) + "<redacted>");
+            } else if (equals > 0 && sensitive) {
+                redacted.add(key + "=<redacted>");
             } else {
                 redacted.add(argument);
             }
+            // Even a masked value may itself be an option introducing another credential.
+            redactNext = equals < 0 && argument.startsWith("-") && sensitive;
         }
         return List.copyOf(redacted);
     }
 
-    private static boolean isSensitiveOption(String argument) {
-        return argument.equals("--password")
-                || argument.equals("--token")
-                || argument.equals("--secret")
-                || argument.equals("--api-key")
-                || argument.equals("--apikey")
-                || argument.equals("--access-token");
-    }
-
-    private static boolean containsSensitiveName(String name) {
+    private static boolean containsSensitiveName(String key) {
+        String name =
+                key.toLowerCase(java.util.Locale.ROOT)
+                        .replace("-", "")
+                        .replace("_", "")
+                        .replace(".", "");
         return name.contains("password")
                 || name.contains("passwd")
                 || name.contains("token")
                 || name.contains("secret")
-                || name.contains("api-key")
                 || name.contains("apikey");
     }
 

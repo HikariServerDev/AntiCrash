@@ -106,6 +106,41 @@ class SupervisorMainTest {
     }
 
     @Test
+    void dryRunMasksTheSameCredentialsWithSeparateOrInlineValues() {
+        for (String key :
+                List.of(
+                        "--accessToken",
+                        "--access-token",
+                        "--api_key",
+                        "--api.key",
+                        "--clientSecret",
+                        "--passwd",
+                        "--password",
+                        "-Ddb.password")) {
+            List<String> args =
+                    List.of("java", key, "one", key + "=two", "--name=demo", "server.jar");
+            assertEquals(
+                    List.of(
+                            "java",
+                            key,
+                            "<redacted>",
+                            key + "=<redacted>",
+                            "--name=demo",
+                            "server.jar"),
+                    SupervisorMain.redactedCommand(args),
+                    key);
+        }
+    }
+
+    @Test
+    void dryRunNeverPrintsAValueAfterTwoAdjacentSensitiveFlags() {
+        assertEquals(
+                List.of("java", "--token", "<redacted>", "<redacted>", "-jar", "server.jar"),
+                SupervisorMain.redactedCommand(
+                        List.of("java", "--token", "--password", "hidden", "-jar", "server.jar")));
+    }
+
+    @Test
     void normalChildExitStopsWithoutLaunchingAnotherChild() throws Exception {
         Path launches = temp.resolve("normal-launches.txt");
         Process supervisor = startSupervisor("normal", launches, 3);
