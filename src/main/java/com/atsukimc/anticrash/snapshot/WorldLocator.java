@@ -34,7 +34,13 @@ public final class WorldLocator {
         Path root = gameDir.toAbsolutePath().normalize();
         final Path world;
         try {
-            world = root.resolve(levelName).normalize();
+            Path configured = Path.of(levelName);
+            for (Path part : configured) {
+                // Normalizing first can hide a symlink followed by ".." and select another world.
+                if (part.toString().equals(".."))
+                    throw new IOException("Parent traversal in level-name");
+            }
+            world = root.resolve(configured).normalize();
         } catch (RuntimeException exception) {
             throw new IOException("Invalid level-name", exception);
         }

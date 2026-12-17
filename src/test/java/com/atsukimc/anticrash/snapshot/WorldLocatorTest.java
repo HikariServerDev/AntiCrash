@@ -45,6 +45,14 @@ class WorldLocatorTest {
     }
 
     @Test
+    void parentTraversalCannotHideALinkBeforeNormalization() throws Exception {
+        Files.createSymbolicLink(
+                temp.resolve("linked"), Files.createDirectories(temp.resolve("other/a")));
+        Files.writeString(temp.resolve("server.properties"), "level-name=linked/../world\n");
+        assertThrows(IOException.class, () -> WorldLocator.resolve(temp));
+    }
+
+    @Test
     void rejectsInternalStorageEvenAfterNormalization() throws Exception {
         for (String name : new String[] {".anticrash", "worlds/../.anticrash/checkpoints"}) {
             Files.writeString(temp.resolve("server.properties"), "level-name=" + name);
