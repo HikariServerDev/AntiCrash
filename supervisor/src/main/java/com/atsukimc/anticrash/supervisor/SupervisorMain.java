@@ -273,42 +273,32 @@ public final class SupervisorMain {
         ArrayList<String> redacted = new ArrayList<>(command.size());
         boolean redactNext = false;
         for (String argument : command) {
+            int equals = argument.indexOf('=');
+            String key = equals > 0 ? argument.substring(0, equals) : argument;
+            boolean sensitive = containsSensitiveName(key);
             if (redactNext) {
                 redacted.add("<redacted>");
-                redactNext = false;
-                continue;
-            }
-            String lower = argument.toLowerCase(java.util.Locale.ROOT);
-            if (isSensitiveOption(lower)) {
-                redacted.add(argument);
-                redactNext = true;
-                continue;
-            }
-            int equals = argument.indexOf('=');
-            if (equals > 0 && containsSensitiveName(lower.substring(0, equals))) {
-                redacted.add(argument.substring(0, equals + 1) + "<redacted>");
+            } else if (equals > 0 && sensitive) {
+                redacted.add(key + "=<redacted>");
             } else {
                 redacted.add(argument);
             }
+            // Even a masked value may itself be an option introducing another credential.
+            redactNext = equals < 0 && argument.startsWith("-") && sensitive;
         }
         return List.copyOf(redacted);
     }
 
-    private static boolean isSensitiveOption(String argument) {
-        return argument.equals("--password")
-                || argument.equals("--token")
-                || argument.equals("--secret")
-                || argument.equals("--api-key")
-                || argument.equals("--apikey")
-                || argument.equals("--access-token");
-    }
-
-    private static boolean containsSensitiveName(String name) {
+    private static boolean containsSensitiveName(String key) {
+        String name =
+                key.toLowerCase(java.util.Locale.ROOT)
+                        .replace("-", "")
+                        .replace("_", "")
+                        .replace(".", "");
         return name.contains("password")
                 || name.contains("passwd")
                 || name.contains("token")
                 || name.contains("secret")
-                || name.contains("api-key")
                 || name.contains("apikey");
     }
 
@@ -375,14 +365,12 @@ public final class SupervisorMain {
         boolean english = "en".equalsIgnoreCase(language);
         System.out.println(
                 english
-                        ? "Usage: java -jar AntiCrash-Supervisor-1.0.0.jar [options] -- <server"
-                                + " command>"
-                        : "使用方法: java -jar AntiCrash-Supervisor-1.0.0.jar [options] --"
-                                + " <Server起動command>");
+                        ? "Usage: java -jar <supervisor.jar> [options] -- <server command>"
+                        : "使用方法: java -jar <supervisor.jar> [オプション] -- <サーバー起動コマンド>");
         System.out.println(
                 english
                         ? "  --workdir <path>       child working directory"
-                        : "  --workdir <path>       Serverの作業directory");
+                        : "  --workdir <path>       サーバーの作業ディレクトリ");
         System.out.println(
                 english
                         ? "  --max-restarts <n>     retries in one short-failure burst (default 3)"
@@ -390,25 +378,25 @@ public final class SupervisorMain {
         System.out.println(
                 english
                         ? "  --restart-delay-ms <n> delay between attempts (default 5000)"
-                        : "  --restart-delay-ms <n> 再試行間隔ms（既定5000）");
+                        : "  --restart-delay-ms <n> 再試行の間隔（ミリ秒、既定5000）");
         System.out.println(
                 english
                         ? "  --stable-runtime-ms <n> reset retry budget after this lifetime; 0"
                                 + " disables reset (default 60000)"
-                        : "  --stable-runtime-ms <n> この稼働時間後に再試行回数をreset。0は無効（既定60000）");
+                        : "  --stable-runtime-ms <n> 再試行回数をリセットするまでの稼働時間（ミリ秒、既定60000、0で無効）");
         System.out.println(
                 english
                         ? "  --shutdown-grace-ms <n> wait for the child after the supervisor is"
                                 + " terminated (default 120000)"
-                        : "  --shutdown-grace-ms <n> Supervisor終了時に子Serverの終了を待つms（既定120000）");
+                        : "  --shutdown-grace-ms <n> サーバーの終了を待つ時間（ミリ秒、既定120000）");
         System.out.println(
                 english
                         ? "  --language <ja|en>     supervisor message language (default ja)"
                         : "  --language <ja|en>     Supervisorの表示言語（既定ja）");
         System.out.println(
                 english
-                        ? "  --dry-run              print a redacted command without starting it"
-                        : "  --dry-run              起動せず、機密値を伏せたcommandを表示");
+                        ? "  --dry-run              show the command without running it. Use dummy credentials"
+                        : "  --dry-run              コマンドを実行せずに表示。機密情報にはダミー値を指定してください");
         System.out.println(
                 english
                         ? "  --help                 show this help"
