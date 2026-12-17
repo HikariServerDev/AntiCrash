@@ -39,6 +39,70 @@ class CheckpointStoreTest {
     }
 
     @Test
+    void playerSnapshotReaderDistinguishesEmptyMissingAndMalformedPayloads() throws Exception {
+        var file = temp.resolve("players.json");
+        assertThrows(
+                IOException.class, () -> CheckpointStore.readPlayerSnapshots(file, String.class));
+        Files.writeString(file, "[]");
+        assertTrue(CheckpointStore.readPlayerSnapshots(file, String.class).isEmpty());
+        Files.writeString(file, "[\"Alex\", \"Steve\"]");
+        assertEquals(
+                java.util.List.of("Alex", "Steve"),
+                CheckpointStore.readPlayerSnapshots(file, String.class));
+        for (String bad : java.util.List.of("null", "{}", "[null]", "[", "[] []", "[1,]")) {
+            Files.writeString(file, bad);
+            assertThrows(
+                    IOException.class,
+                    () -> CheckpointStore.readPlayerSnapshots(file, String.class),
+                    bad);
+        }
+        var link = Files.createSymbolicLink(temp.resolve("link.json"), file);
+        Files.writeString(file, "[]");
+        assertThrows(
+                IOException.class, () -> CheckpointStore.readPlayerSnapshots(link, String.class));
+    }
+
+    @Test
+    void checksumLinesMustRoundTripWithoutAdditionalEntries() throws IOException {
+        String digest = "0".repeat(64);
+        String lastValid = "w".repeat(8192 - 66);
+        String line = ChecksumPaths.line(digest, lastValid);
+        var input = new java.io.BufferedReader(new java.io.StringReader(line + "\r\n"));
+        assertEquals(line, ChecksumPaths.readChecksumLine(input));
+        for (String name : java.util.List.of(lastValid + "x", "file\nsecond", "file\rsecond")) {
+            assertThrows(IOException.class, () -> ChecksumPaths.line(digest, name));
+        }
+    }
+
+    @Test
+    void oversizedPayloadNeverBecomesReadyOrDisplacesLastGoodCheckpoint() throws Exception {
+        var config = new AntiCrashConfig();
+        config.logging.console = false;
+        config.checkpoint.retentionCount = 1;
+        var store =
+                new CheckpointStore(
+                        temp.resolve("limited"),
+                        config,
+                        new AntiCrashLogger(temp.resolve("logs"), config.logging));
+        Path good = commit(store, "cp-000001", "level.dat", "keep");
+        Path stage = store.createTempDirectory();
+        Files.writeString(stage.resolve("runtime-capsule.json"), "{}");
+        Files.writeString(stage.resolve("fakeplayers.json"), "[]");
+        Path large = stage.resolve("players.json");
+        // A sparse fixture exercises the production limit without retaining a large JSON string.
+        try (var output = new java.io.RandomAccessFile(large.toFile(), "rw")) {
+            output.setLength(64L * 1024 * 1024 + 1);
+        }
+        var manifest = new CheckpointManifest();
+        manifest.checkpointId = "cp-000002";
+        var failure = assertThrows(IOException.class, () -> store.commit(stage, manifest));
+        assertTrue(failure.getMessage().contains("players.json"));
+        assertFalse(Files.exists(stage.resolve("READY")));
+        assertEquals(java.util.List.of(good), store.listComplete());
+        store.verify(good);
+    }
+
+    @Test
     void discoverySkipsLargeWorldArraysWithoutRejectingRealManifestSize() throws Exception {
         AntiCrashConfig config = new AntiCrashConfig();
         config.logging.console = false;

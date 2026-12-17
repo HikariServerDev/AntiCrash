@@ -1486,10 +1486,6 @@ public final class CheckpointManager {
             context.timing.end("finalize.serialize");
             context.timing.end("payload_serialization");
             long runtimeCapsuleBytes = Files.size(temporary.resolve("runtime-capsule.json"));
-            if (runtimeCapsuleBytes > RuntimeCapsule.MAX_JSON_BYTES) {
-                throw new IOException(
-                        "Runtime capsule exceeds the recovery size limit: " + runtimeCapsuleBytes);
-            }
 
             context.timing.begin("finalize.manifest");
             CheckpointManifest manifest = new CheckpointManifest();

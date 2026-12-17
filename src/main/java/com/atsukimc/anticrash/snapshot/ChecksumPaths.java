@@ -8,7 +8,17 @@ import java.nio.file.Path;
 
 /** Both stores use the same bounded checksum lines and canonical, slash-separated paths. */
 final class ChecksumPaths {
+    private static final int MAX_LINE_LENGTH = 8192;
+
     private ChecksumPaths() {}
+
+    static String line(String digest, String relative) throws IOException {
+        String line = digest + "  " + relative;
+        if (line.length() > MAX_LINE_LENGTH || line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0) {
+            throw new IOException("Path cannot be represented in the checkpoint checksum list");
+        }
+        return line;
+    }
 
     static String readChecksumLine(BufferedReader reader) throws IOException {
         StringBuilder line = new StringBuilder(128);
@@ -20,7 +30,7 @@ final class ChecksumPaths {
                 break;
             }
             line.append((char) character);
-            if (line.length() > 8192) throw new IOException("Oversized checksum line");
+            if (line.length() > MAX_LINE_LENGTH) throw new IOException("Oversized checksum line");
         }
         return character == -1 && line.isEmpty() ? null : line.toString();
     }

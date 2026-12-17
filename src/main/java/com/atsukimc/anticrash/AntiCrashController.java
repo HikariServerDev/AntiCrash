@@ -23,12 +23,12 @@ import com.atsukimc.anticrash.restart.RestartCoordinator;
 import com.atsukimc.anticrash.runtime.*;
 import com.atsukimc.anticrash.snapshot.CheckpointCandidate;
 import com.atsukimc.anticrash.snapshot.CheckpointManifest;
+import com.atsukimc.anticrash.snapshot.CheckpointStore;
 import com.atsukimc.anticrash.snapshot.CrashRawManager;
 import com.atsukimc.anticrash.snapshot.WorldLocator;
 import com.atsukimc.anticrash.util.AtomicFiles;
 import com.atsukimc.anticrash.util.VersionChunkPos;
 import com.atsukimc.anticrash.util.VersionIds;
-import com.google.gson.reflect.TypeToken;
 
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.ChatFormatting;
@@ -46,9 +46,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.lang.reflect.Type;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -62,8 +59,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public final class AntiCrashController {
     private static final Logger BOOT_LOGGER = LoggerFactory.getLogger("anticrash");
-
-    private static final long MAX_PLAYER_SNAPSHOT_BYTES = 64L * 1024L * 1024L;
 
     private final Path configFile;
     private final AntiCrashConfig config;
@@ -761,9 +756,11 @@ public final class AntiCrashController {
                         RuntimeCapsule.MAX_JSON_BYTES);
         if (capsule == null) throw new IOException("Runtime capsule is missing");
         List<PlayerSnapshotData> savedPlayers =
-                readList(checkpoint.resolve("players.json"), PlayerSnapshotData.class);
+                CheckpointStore.readPlayerSnapshots(
+                        checkpoint.resolve("players.json"), PlayerSnapshotData.class);
         List<FakePlayerSnapshot> savedFakePlayers =
-                readList(checkpoint.resolve("fakeplayers.json"), FakePlayerSnapshot.class);
+                CheckpointStore.readPlayerSnapshots(
+                        checkpoint.resolve("fakeplayers.json"), FakePlayerSnapshot.class);
         RecoveryPayloadValidator.validate(manifest, capsule, savedPlayers, savedFakePlayers);
         // Keep a validated legacy capsule available for the diagnostic command even when STRICT
         // later rejects it for missing v6 equivalence fields. It is never used to start a world.
@@ -1028,28 +1025,6 @@ public final class AntiCrashController {
     private void transitionOrThrow(AntiCrashState state) throws StatePersistenceException {
         if (!states.set(state))
             throw new StatePersistenceException("Could not persist " + state + " state");
-    }
-
-    private <T> List<T> readList(Path path, Class<T> type) throws IOException {
-        // Every committed checkpoint contains both list files, even when the list is empty.
-        // Treat disappearance or a symlink swap after integrity verification as corruption,
-        // rather than silently turning it into an authenticated empty payload.
-        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(path)) {
-            throw new IOException(
-                    "Required checkpoint payload is missing or unsafe: " + path.getFileName());
-        }
-        Type listType = TypeToken.getParameterized(List.class, type).getType();
-        final List<T> value;
-        try {
-            value =
-                    AtomicFiles.GSON.fromJson(
-                            AtomicFiles.readText(path, MAX_PLAYER_SNAPSHOT_BYTES), listType);
-        } catch (RuntimeException exception) {
-            throw new IOException("Malformed checkpoint payload: " + path.getFileName(), exception);
-        }
-        if (value == null)
-            throw new IOException("Checkpoint payload is not a JSON list: " + path.getFileName());
-        return value;
     }
 
     public void onTickEnd(MinecraftServer server) {
@@ -2456,7 +2431,8 @@ public final class AntiCrashController {
         if (checkpoint == null) throw new IOException("Selected checkpoint is missing");
         CheckpointManifest manifest = checkpoints.verifyRecoveryPayloads(checkpoint);
         List<FakePlayerSnapshot> saved =
-                readList(checkpoint.resolve("fakeplayers.json"), FakePlayerSnapshot.class);
+                CheckpointStore.readPlayerSnapshots(
+                        checkpoint.resolve("fakeplayers.json"), FakePlayerSnapshot.class);
         if (saved.size() != manifest.fakePlayerCount) {
             throw new IOException(
                     "FakePlayer snapshot count does not match the checkpoint manifest");
