@@ -20,6 +20,42 @@ import java.util.Set;
 public final class RuntimeFingerprint {
     private RuntimeFingerprint() {}
 
+    // Keep the persisted order. Real players are optional, FakePlayers have a separate payload.
+    static final List<String> CAPSULE_CATEGORIES =
+            List.of(
+                    EquivalenceCategory.CHUNK_DOMAIN,
+                    EquivalenceCategory.BLOCK_EVENTS,
+                    EquivalenceCategory.SCHEDULED_TICKS,
+                    EquivalenceCategory.MOVING_PISTONS,
+                    EquivalenceCategory.BLOCK_ENTITY_TICKERS,
+                    EquivalenceCategory.ENTITIES,
+                    EquivalenceCategory.REDSTONE_RUNTIME,
+                    EquivalenceCategory.TICKET_LEDGER,
+                    EquivalenceCategory.WORLD_RUNTIME,
+                    EquivalenceCategory.WORLD_RNG,
+                    EquivalenceCategory.CARPET);
+
+    /** One canonical representation for capture, stored integrity and diagnostic diffs. */
+    static List<String> capsuleLines(RuntimeCapsule capsule, String category) {
+        return switch (category) {
+            case EquivalenceCategory.CHUNK_DOMAIN -> chunkDomainLines(capsule.chunks);
+            case EquivalenceCategory.BLOCK_EVENTS -> blockEventLines(capsule.blockEvents);
+            case EquivalenceCategory.SCHEDULED_TICKS -> scheduledTickLines(capsule.scheduledTicks);
+            case EquivalenceCategory.MOVING_PISTONS ->
+                    movingPistonLines(capsule.movingPistonTickOrder);
+            case EquivalenceCategory.BLOCK_ENTITY_TICKERS ->
+                    tickerLines(capsule.blockEntityTickerOrder);
+            case EquivalenceCategory.ENTITIES -> entityLines(capsule.entityOrder);
+            case EquivalenceCategory.REDSTONE_RUNTIME -> burnoutLines(capsule.redstoneTorchBurnout);
+            case EquivalenceCategory.TICKET_LEDGER -> ticketLines(capsule.ticketLedger);
+            case EquivalenceCategory.WORLD_RUNTIME -> worldLines(capsule);
+            case EquivalenceCategory.WORLD_RNG -> worldRngLines();
+            case EquivalenceCategory.CARPET -> carpetLines(capsule.carpetTickSpeed);
+            case EquivalenceCategory.PLAYERS -> checkpointPlayerLines(capsule.checkpointPlayers);
+            default -> throw new IllegalArgumentException("Unknown capsule category " + category);
+        };
+    }
+
     public static String hashLines(Iterable<?> lines) {
         // Hashing.sha256Lines already streams one canonical item at a time. Do not first copy a
         // large chunk/entity/ticker list into a second String list during checkpoint capture.

@@ -192,20 +192,7 @@ public final class RecoveryEquivalenceReport {
                     true,
                     "Expected fingerprint map is missing");
         }
-        List<String> categories =
-                new ArrayList<>(
-                        List.of(
-                                EquivalenceCategory.CHUNK_DOMAIN,
-                                EquivalenceCategory.BLOCK_EVENTS,
-                                EquivalenceCategory.SCHEDULED_TICKS,
-                                EquivalenceCategory.MOVING_PISTONS,
-                                EquivalenceCategory.BLOCK_ENTITY_TICKERS,
-                                EquivalenceCategory.ENTITIES,
-                                EquivalenceCategory.REDSTONE_RUNTIME,
-                                EquivalenceCategory.WORLD_RUNTIME,
-                                EquivalenceCategory.WORLD_RNG,
-                                EquivalenceCategory.CARPET,
-                                EquivalenceCategory.TICKET_LEDGER));
+        List<String> categories = new ArrayList<>(RuntimeFingerprint.CAPSULE_CATEGORIES);
         if (capsule.checkpointPlayersCaptured) categories.add(EquivalenceCategory.PLAYERS);
         List<String> differences = new ArrayList<>();
         for (String category : categories) {
@@ -215,49 +202,8 @@ public final class RecoveryEquivalenceReport {
                 continue;
             }
             String computed =
-                    switch (category) {
-                        case EquivalenceCategory.CHUNK_DOMAIN ->
-                                RuntimeFingerprint.hashLines(
-                                        RuntimeFingerprint.chunkDomainLines(capsule.chunks));
-                        case EquivalenceCategory.BLOCK_EVENTS ->
-                                RuntimeFingerprint.hashLines(
-                                        RuntimeFingerprint.blockEventLines(capsule.blockEvents));
-                        case EquivalenceCategory.SCHEDULED_TICKS ->
-                                RuntimeFingerprint.hashLines(
-                                        RuntimeFingerprint.scheduledTickLines(
-                                                capsule.scheduledTicks));
-                        case EquivalenceCategory.MOVING_PISTONS ->
-                                RuntimeFingerprint.hashLines(
-                                        RuntimeFingerprint.movingPistonLines(
-                                                capsule.movingPistonTickOrder));
-                        case EquivalenceCategory.BLOCK_ENTITY_TICKERS ->
-                                RuntimeFingerprint.hashLines(
-                                        RuntimeFingerprint.tickerLines(
-                                                capsule.blockEntityTickerOrder));
-                        case EquivalenceCategory.ENTITIES ->
-                                RuntimeFingerprint.hashLines(
-                                        RuntimeFingerprint.entityLines(capsule.entityOrder));
-                        case EquivalenceCategory.REDSTONE_RUNTIME ->
-                                RuntimeFingerprint.hashLines(
-                                        RuntimeFingerprint.burnoutLines(
-                                                capsule.redstoneTorchBurnout));
-                        case EquivalenceCategory.WORLD_RUNTIME ->
-                                RuntimeFingerprint.hashLines(
-                                        RuntimeFingerprint.worldLines(capsule));
-                        case EquivalenceCategory.WORLD_RNG ->
-                                RuntimeFingerprint.hashLines(RuntimeFingerprint.worldRngLines());
-                        case EquivalenceCategory.CARPET ->
-                                RuntimeFingerprint.hashLines(
-                                        RuntimeFingerprint.carpetLines(capsule.carpetTickSpeed));
-                        case EquivalenceCategory.TICKET_LEDGER ->
-                                RuntimeFingerprint.hashLines(
-                                        RuntimeFingerprint.ticketLines(capsule.ticketLedger));
-                        case EquivalenceCategory.PLAYERS ->
-                                RuntimeFingerprint.hashLines(
-                                        RuntimeFingerprint.checkpointPlayerLines(
-                                                capsule.checkpointPlayers));
-                        default -> null;
-                    };
+                    RuntimeFingerprint.hashLines(
+                            RuntimeFingerprint.capsuleLines(capsule, category));
             if (!recorded.equals(computed)) {
                 differences.add(
                         "fingerprint "

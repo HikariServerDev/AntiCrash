@@ -358,47 +358,12 @@ public final class RuntimeCapsuleManager {
     }
 
     static void populateFingerprints(RuntimeCapsule capsule) {
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.CHUNK_DOMAIN,
-                RuntimeFingerprint.hashLines(RuntimeFingerprint.chunkDomainLines(capsule.chunks)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.BLOCK_EVENTS,
-                RuntimeFingerprint.hashLines(
-                        RuntimeFingerprint.blockEventLines(capsule.blockEvents)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.SCHEDULED_TICKS,
-                RuntimeFingerprint.hashLines(
-                        RuntimeFingerprint.scheduledTickLines(capsule.scheduledTicks)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.MOVING_PISTONS,
-                RuntimeFingerprint.hashLines(
-                        RuntimeFingerprint.movingPistonLines(capsule.movingPistonTickOrder)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.BLOCK_ENTITY_TICKERS,
-                RuntimeFingerprint.hashLines(
-                        RuntimeFingerprint.tickerLines(capsule.blockEntityTickerOrder)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.ENTITIES,
-                RuntimeFingerprint.hashLines(RuntimeFingerprint.entityLines(capsule.entityOrder)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.REDSTONE_RUNTIME,
-                RuntimeFingerprint.hashLines(
-                        RuntimeFingerprint.burnoutLines(capsule.redstoneTorchBurnout)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.TICKET_LEDGER,
-                RuntimeFingerprint.hashLines(RuntimeFingerprint.ticketLines(capsule.ticketLedger)));
-
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.WORLD_RUNTIME,
-                RuntimeFingerprint.hashLines(RuntimeFingerprint.worldLines(capsule)));
-
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.WORLD_RNG,
-                RuntimeFingerprint.hashLines(RuntimeFingerprint.worldRngLines()));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.CARPET,
-                RuntimeFingerprint.hashLines(
-                        RuntimeFingerprint.carpetLines(capsule.carpetTickSpeed)));
+        for (String category : RuntimeFingerprint.CAPSULE_CATEGORIES) {
+            capsule.expectedFingerprints.put(
+                    category,
+                    RuntimeFingerprint.hashLines(
+                            RuntimeFingerprint.capsuleLines(capsule, category)));
+        }
     }
 
     private void normalizeNextTickOrder(

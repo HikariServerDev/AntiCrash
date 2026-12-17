@@ -3,6 +3,7 @@ package com.atsukimc.anticrash.runtime;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -116,6 +117,34 @@ class RuntimeCapsuleValidationTest {
     }
 
     //?}
+
+    @Test
+    void missingDigestForAnyMandatoryCategoryIsNotEquivalent() {
+        var capsule = validCapsule();
+        assertEquals(
+                EquivalenceStatus.MATCH,
+                RecoveryEquivalenceReport.checkpointIntegrity(capsule).status);
+        for (var key :
+                List.of(
+                        "CHUNK_DOMAIN",
+                        "BLOCK_EVENTS",
+                        "SCHEDULED_TICKS",
+                        "MOVING_PISTONS",
+                        "BLOCK_ENTITY_TICKERS",
+                        "ENTITIES",
+                        "REDSTONE_RUNTIME",
+                        "TICKET_LEDGER",
+                        "WORLD_RUNTIME",
+                        "WORLD_RNG",
+                        "CARPET")) {
+            var removed = capsule.expectedFingerprints.remove(key);
+            assertNotNull(removed, key);
+            var check = RecoveryEquivalenceReport.checkpointIntegrity(capsule);
+            assertEquals(EquivalenceStatus.MISMATCH, check.status, key);
+            assertEquals(List.of("missing fingerprint " + key), check.differences);
+            capsule.expectedFingerprints.put(key, removed);
+        }
+    }
 
     private static RuntimeCapsule validCapsule() {
         RuntimeCapsule capsule = new RuntimeCapsule();

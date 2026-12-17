@@ -593,20 +593,14 @@ public final class RuntimeExtensionSnapshot {
     public static List<String> diagnosticLines(RuntimeCapsule capsule, String category) {
         if (capsule == null || category == null) return null;
         switch (category) {
-            case EquivalenceCategory.CHUNK_DOMAIN:
-                return RuntimeFingerprint.chunkDomainLines(capsule.chunks);
-            case EquivalenceCategory.SCHEDULED_TICKS:
-                return RuntimeFingerprint.scheduledTickLines(capsule.scheduledTicks);
-            case EquivalenceCategory.BLOCK_EVENTS:
-                return RuntimeFingerprint.blockEventLines(capsule.blockEvents);
-            case EquivalenceCategory.MOVING_PISTONS:
-                return RuntimeFingerprint.movingPistonLines(capsule.movingPistonTickOrder);
-            case EquivalenceCategory.BLOCK_ENTITY_TICKERS:
-                return RuntimeFingerprint.tickerLines(capsule.blockEntityTickerOrder);
-            case EquivalenceCategory.REDSTONE_RUNTIME:
-                return RuntimeFingerprint.burnoutLines(capsule.redstoneTorchBurnout);
-            case EquivalenceCategory.WORLD_RUNTIME:
-                return RuntimeFingerprint.worldLines(capsule);
+            case EquivalenceCategory.CHUNK_DOMAIN,
+            EquivalenceCategory.SCHEDULED_TICKS,
+            EquivalenceCategory.BLOCK_EVENTS,
+            EquivalenceCategory.MOVING_PISTONS,
+            EquivalenceCategory.BLOCK_ENTITY_TICKERS,
+            EquivalenceCategory.REDSTONE_RUNTIME,
+            EquivalenceCategory.WORLD_RUNTIME:
+                return RuntimeFingerprint.capsuleLines(capsule, category);
             case CHUNK:
                 {
                     if (capsule.inhabitedTimes == null) return null;
