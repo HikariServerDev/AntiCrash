@@ -412,6 +412,10 @@ public final class LogicalDeltaEngine {
     public static boolean hasUnsupportedPersistentFiles(MinecraftServer server) throws IOException {
         if (server == null || server.overworld() == null) return true;
 
+        // Clocks are already mutable SavedData before their first write to disk.
+        //? if >=26.1 {
+        if (server.clockManager() != null) return true;
+        //?}
         Path root = server.getWorldPath(LevelResource.ROOT);
 
         // POI and arbitrary SavedData files have no safe generic in-memory capture API in

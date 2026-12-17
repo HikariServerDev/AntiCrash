@@ -78,7 +78,7 @@ public final class BtrfsBackend implements SnapshotBackend {
 
         // A writable snapshot is intentional: excluded Vanilla player files must be removed and
         // CheckpointStore must fsync its payload before READY is committed.
-        for (String excluded : List.of("playerdata", "stats", "advancements", "session.lock")) {
+        for (String excluded : SnapshotFilters.LIVE_ROOTS) {
             SnapshotManager.deleteTree(destination.resolve(excluded));
         }
 

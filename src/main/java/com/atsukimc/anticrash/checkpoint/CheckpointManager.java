@@ -31,6 +31,7 @@ import com.atsukimc.anticrash.snapshot.LiveFileTracker;
 import com.atsukimc.anticrash.snapshot.LiveWorldScan;
 import com.atsukimc.anticrash.snapshot.ParentCheckpointChangedException;
 import com.atsukimc.anticrash.snapshot.PersistentDataFlush;
+import com.atsukimc.anticrash.snapshot.SavedWorldState;
 import com.atsukimc.anticrash.snapshot.PortableGenerationBackend;
 import com.atsukimc.anticrash.snapshot.SealedNbt;
 import com.atsukimc.anticrash.snapshot.SnapshotFile;
@@ -957,6 +958,7 @@ public final class CheckpointManager {
             // flushed before the capsule (see CutSave). The flush variant would also fsync every
             // region file and wait for every chunk holder, which dominated the old freeze.
 
+            PersistentDataFlush.prepare(server);
             if (!server.saveAllChunks(true, false, false)) {
                 throw new IOException("Minecraft refused the world save");
             }
@@ -1066,6 +1068,7 @@ public final class CheckpointManager {
         logger.verboseKey(
                 "checkpoint.staged_save_complete", barrier.savedChunks, barrier.drainedBatches);
 
+        PersistentDataFlush.prepare(server);
         if (!server.saveAllChunks(true, true, false)) {
             throw new IOException("Minecraft refused the world save");
         }
@@ -1472,6 +1475,9 @@ public final class CheckpointManager {
                 liveCopyCheckpointId = checkpointId(temporary);
                 liveCopyComplete = true;
             }
+            context.timing.begin("finalize.world_state");
+            SavedWorldState.verify(temporary.resolve("world"), context.capsule);
+            context.timing.end("finalize.world_state");
             context.timing.begin("payload_serialization");
             context.timing.begin("finalize.serialize");
             AtomicFiles.writeJson(temporary.resolve("runtime-capsule.json"), context.capsule);

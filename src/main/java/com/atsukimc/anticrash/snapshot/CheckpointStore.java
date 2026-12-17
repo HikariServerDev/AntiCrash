@@ -6,6 +6,7 @@ import com.atsukimc.anticrash.runtime.RuntimeCapsule;
 import com.atsukimc.anticrash.util.AtomicFiles;
 import com.atsukimc.anticrash.util.Hashing;
 import com.atsukimc.anticrash.util.PathSafety;
+import com.google.gson.stream.JsonToken;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -22,6 +23,11 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class CheckpointStore {
+    private static final long MAX_METADATA_BYTES = 16L * 1024 * 1024;
+    private static final long MAX_CHECKSUM_BYTES = 64L * 1024 * 1024;
+    private static final long MAX_PLAYER_BYTES = 64L * 1024 * 1024;
+    private static final List<String> RECOVERY_FILES =
+            List.of("manifest.json", "runtime-capsule.json", "players.json", "fakeplayers.json");
     private static final Pattern ID_PATTERN = Pattern.compile("cp-(\\d{6,18})");
     private final Path directory;
     private final AntiCrashConfig config;
@@ -140,6 +146,49 @@ public final class CheckpointStore {
         return temporary;
     }
 
+    private static void requireReadablePayloads(Path root, CheckpointManifest manifest)
+            throws IOException {
+        requireBoundedFile(root.resolve("runtime-capsule.json"), RuntimeCapsule.MAX_JSON_BYTES);
+        requireBoundedFile(root.resolve("players.json"), MAX_PLAYER_BYTES);
+        requireBoundedFile(root.resolve("fakeplayers.json"), MAX_PLAYER_BYTES);
+        if ("PORTABLE_GENERATION".equalsIgnoreCase(manifest.snapshotBackend)
+                && manifest.generationSealFormatVersion > 0) {
+            requireBoundedFile(root.resolve("generation-seal.json"), MAX_METADATA_BYTES);
+        }
+    }
+
+    private static void requireBoundedFile(Path file, long limit) throws IOException {
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > limit) {
+            throw new IOException(
+                    "Missing, unsafe or oversized checkpoint file: "
+                            + file.getFileName()
+                            + " (limit "
+                            + limit
+                            + " bytes)");
+        }
+    }
+
+    /** Decode each snapshot once without holding a second, full JSON string on the heap. */
+    public static <T> List<T> readPlayerSnapshots(Path file, Class<T> type) throws IOException {
+        try (var input = AtomicFiles.boundedJsonReader(file, MAX_PLAYER_BYTES)) {
+            input.beginArray();
+            var snapshots = new ArrayList<T>();
+            while (input.hasNext()) {
+                T snapshot = AtomicFiles.GSON.fromJson(input, type);
+                if (snapshot == null)
+                    throw new IOException("Null player snapshot: " + file.getFileName());
+                snapshots.add(snapshot);
+            }
+            input.endArray();
+            if (input.peek() != JsonToken.END_DOCUMENT) {
+                throw new IOException("Trailing data in player snapshots: " + file.getFileName());
+            }
+            return snapshots;
+        } catch (RuntimeException malformed) {
+            throw new IOException("Malformed checkpoint payload: " + file.getFileName(), malformed);
+        }
+    }
+
     public synchronized Path commit(Path temporary, CheckpointManifest manifest)
             throws IOException {
         PathSafety.requireChild(directory, temporary);
@@ -148,19 +197,24 @@ public final class CheckpointStore {
         if (!Files.isDirectory(temporary, LinkOption.NOFOLLOW_LINKS)
                 || Files.isSymbolicLink(temporary))
             throw new IOException("Unsafe checkpoint temp directory");
+        // A checkpoint that its own reader must reject must never trigger retention.
+        requireReadablePayloads(temporary, manifest);
         Path manifestFile = temporary.resolve("manifest.json");
         // SnapshotResult already hashed every world file. Reuse those immutable hashes for
         // commit metadata; verification still performs a fresh hash of every file. The payload
         // lines are collected in a single tree walk and the manifest digest is appended to that
         // same list, so the manifest is written exactly once and the tree is scanned once.
-        List<String> checksums = new ArrayList<>(checksumLines(temporary, manifest));
+        List<String> checksums = checksumLines(temporary, manifest);
+        VanillaFileSnapshot.recordSelection(temporary, manifest, checksums);
         manifest.checksum = Hashing.sha256JoinedLines(checksums);
         AtomicFiles.writeJson(manifestFile, manifest);
-        checksums.add(Hashing.sha256(manifestFile) + "  manifest.json");
+        requireBoundedFile(manifestFile, MAX_METADATA_BYTES);
+        checksums.add(ChecksumPaths.line(Hashing.sha256(manifestFile), "manifest.json"));
         checksums.sort(String::compareTo);
 
         Path checksumFile = temporary.resolve("checksums.sha256");
         AtomicFiles.writeLines(checksumFile, checksums);
+        requireBoundedFile(checksumFile, MAX_CHECKSUM_BYTES);
         Path ready = temporary.resolve("READY");
         AtomicFiles.writeText(ready, Hashing.sha256(checksumFile) + System.lineSeparator());
         forceFiles(temporary, manifest);
@@ -249,7 +303,7 @@ public final class CheckpointStore {
         // verification, but skip payload arrays: startup only needs the identity and timestamp.
         if (Files.size(ready) > 1024L) return null;
         CheckpointManifest manifest = new CheckpointManifest();
-        try (var json = AtomicFiles.boundedJsonReader(manifestFile, 16L * 1024L * 1024L)) {
+        try (var json = AtomicFiles.boundedJsonReader(manifestFile, MAX_METADATA_BYTES)) {
             json.beginObject();
             while (json.hasNext()) {
                 switch (json.nextName()) {
@@ -368,7 +422,7 @@ public final class CheckpointStore {
         Path manifest = normalized.resolve("manifest.json");
         if (!Files.isRegularFile(manifest, LinkOption.NOFOLLOW_LINKS))
             throw new IOException("Missing checkpoint manifest");
-        return AtomicFiles.readJson(manifest, CheckpointManifest.class, 16L * 1024L * 1024L);
+        return AtomicFiles.readJson(manifest, CheckpointManifest.class, MAX_METADATA_BYTES);
     }
 
     /** Authenticates only the small control metadata needed to follow a recovery branch. */
@@ -384,8 +438,8 @@ public final class CheckpointStore {
             throw new IOException("Checkpoint lineage metadata is incomplete");
         }
         if (Files.size(readyFile) > 1024L
-                || Files.size(checksumFile) > 64L * 1024L * 1024L
-                || Files.size(manifestFile) > 16L * 1024L * 1024L) {
+                || Files.size(checksumFile) > MAX_CHECKSUM_BYTES
+                || Files.size(manifestFile) > MAX_METADATA_BYTES) {
             throw new IOException("Checkpoint lineage metadata is too large");
         }
         String ready = AtomicFiles.readText(readyFile, 1024L).trim();
@@ -393,7 +447,7 @@ public final class CheckpointStore {
             throw new IOException("Checkpoint lineage READY checksum mismatch");
         }
         String manifestDigest = null;
-        try (var reader = AtomicFiles.boundedTextReader(checksumFile, 64L * 1024L * 1024L)) {
+        try (var reader = AtomicFiles.boundedTextReader(checksumFile, MAX_CHECKSUM_BYTES)) {
             String line;
             while ((line = ChecksumPaths.readChecksumLine(reader)) != null) {
                 if (line.isBlank()) continue;
@@ -413,7 +467,7 @@ public final class CheckpointStore {
         if (manifestDigest == null || !manifestDigest.equals(Hashing.sha256(manifestFile))) {
             throw new IOException("Checkpoint lineage manifest checksum mismatch");
         }
-        return AtomicFiles.readJson(manifestFile, CheckpointManifest.class, 16L * 1024L * 1024L);
+        return AtomicFiles.readJson(manifestFile, CheckpointManifest.class, MAX_METADATA_BYTES);
     }
 
     public void verify(Path checkpoint) throws IOException {
@@ -466,7 +520,7 @@ public final class CheckpointStore {
             Map<String, String> payload = new HashMap<>();
             try (var reader =
                     AtomicFiles.boundedTextReader(
-                            root.resolve("checksums.sha256"), 64L * 1024 * 1024)) {
+                            root.resolve("checksums.sha256"), MAX_CHECKSUM_BYTES)) {
                 String line;
                 while ((line = ChecksumPaths.readChecksumLine(reader)) != null) {
                     int separator = line.indexOf("  ");
@@ -545,7 +599,7 @@ public final class CheckpointStore {
         Path checksums = normalized.resolve("checksums.sha256");
         if (!Files.isRegularFile(checksums, LinkOption.NOFOLLOW_LINKS))
             throw new IOException("Missing checksum list");
-        if (Files.size(checksums) > 64L * 1024L * 1024L)
+        if (Files.size(checksums) > MAX_CHECKSUM_BYTES)
             throw new IOException("Checksum list is too large");
         String ready = AtomicFiles.readText(readyFile, 1024L).trim();
         if (config.snapshot.verifyChecksums && !ready.equals(Hashing.sha256(checksums)))
@@ -554,7 +608,7 @@ public final class CheckpointStore {
         Map<String, String> verifiedDigests = new HashMap<>();
         List<String> verifiedPayloadLines = new ArrayList<>();
         Map<String, DestinationMetadata> destinationMetadata = new HashMap<>();
-        try (var reader = AtomicFiles.boundedTextReader(checksums, 64L * 1024L * 1024L)) {
+        try (var reader = AtomicFiles.boundedTextReader(checksums, MAX_CHECKSUM_BYTES)) {
             String line;
             while ((line = ChecksumPaths.readChecksumLine(reader)) != null) {
                 if (line.isBlank()) continue;
@@ -616,11 +670,7 @@ public final class CheckpointStore {
             }
         }
         CheckpointManifest manifest = readManifest(normalized);
-        if (manifest == null
-                || (manifest.formatVersion != 1
-                        && manifest.formatVersion != 2
-                        && manifest.formatVersion != 3
-                        && manifest.formatVersion != 4)) {
+        if (manifest == null || !manifest.hasSupportedFormat()) {
             throw new IOException("Unsupported checkpoint manifest");
         }
         if (!normalized.getFileName().toString().equals(manifest.checkpointId))
@@ -668,7 +718,7 @@ public final class CheckpointStore {
                 || Files.isSymbolicLink(checksumFile)) {
             throw new IOException("Checkpoint recovery metadata is incomplete");
         }
-        if (Files.size(readyFile) > 1024L || Files.size(checksumFile) > 64L * 1024L * 1024L) {
+        if (Files.size(readyFile) > 1024L || Files.size(checksumFile) > MAX_CHECKSUM_BYTES) {
             throw new IOException("Checkpoint recovery metadata is too large");
         }
         String ready = AtomicFiles.readText(readyFile, 1024L).trim();
@@ -678,7 +728,7 @@ public final class CheckpointStore {
 
         Map<String, String> digests = new HashMap<>();
         List<String> payloadLines = new ArrayList<>();
-        try (var reader = AtomicFiles.boundedTextReader(checksumFile, 64L * 1024L * 1024L)) {
+        try (var reader = AtomicFiles.boundedTextReader(checksumFile, MAX_CHECKSUM_BYTES)) {
             String line;
             while ((line = ChecksumPaths.readChecksumLine(reader)) != null) {
                 if (line.isBlank()) continue;
@@ -697,12 +747,7 @@ public final class CheckpointStore {
             }
         }
 
-        for (String required :
-                List.of(
-                        "manifest.json",
-                        "runtime-capsule.json",
-                        "players.json",
-                        "fakeplayers.json")) {
+        for (String required : RECOVERY_FILES) {
             String expected = digests.get(required);
             Path file = normalized.resolve(required);
             if (expected == null
@@ -729,10 +774,7 @@ public final class CheckpointStore {
         }
         CheckpointManifest manifest = readManifest(normalized);
         if (manifest == null
-                || (manifest.formatVersion != 1
-                        && manifest.formatVersion != 2
-                        && manifest.formatVersion != 3
-                        && manifest.formatVersion != 4)
+                || !manifest.hasSupportedFormat()
                 || !normalized.getFileName().toString().equals(manifest.checkpointId)) {
             throw new IOException("Unsupported checkpoint recovery manifest");
         }
@@ -925,7 +967,9 @@ public final class CheckpointStore {
         List<String> lines = new ArrayList<>();
         Map<String, SnapshotFile> worldFiles = indexWorldFiles(manifest);
         try (var stream = Files.walk(root)) {
-            for (Path file : stream.sorted().toList()) {
+            var files = stream.iterator();
+            while (files.hasNext()) {
+                Path file = files.next();
                 if (Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)) continue;
                 PathSafety.rejectSymlink(file);
                 String relative = root.relativize(file).toString().replace('\\', '/');
@@ -934,7 +978,7 @@ public final class CheckpointStore {
                         || relative.equals("manifest.json")) continue;
                 if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) continue;
                 String digest = trustedWorldDigest(file, relative, worldFiles);
-                lines.add(digest + "  " + relative);
+                lines.add(ChecksumPaths.line(digest, relative));
             }
         }
         lines.sort(String::compareTo);
@@ -1081,6 +1125,7 @@ public final class CheckpointStore {
             throw new IOException("Checkpoint manifest contains negative or missing counters");
         }
         if (manifest.runtimeCapsuleVersion >= 6) validateV6Manifest(manifest);
+        if (manifest.formatVersion >= 5) VanillaFileSnapshot.validateSelection(manifest);
         Set<String> dimensions = new HashSet<>();
         for (String dimension : manifest.dimensions) {
             if (dimension == null
@@ -1090,15 +1135,11 @@ public final class CheckpointStore {
                 throw new IOException("Checkpoint manifest contains an invalid dimension");
             }
         }
-        for (String required :
-                List.of(
-                        "manifest.json",
-                        "runtime-capsule.json",
-                        "players.json",
-                        "fakeplayers.json")) {
+        for (String required : RECOVERY_FILES) {
             if (!digests.containsKey(required))
                 throw new IOException("Missing checkpoint payload: " + required);
         }
+        requireReadablePayloads(checkpoint, manifest);
         if (manifest.formatVersion >= 4
                 && "LOGICAL_DELTA".equalsIgnoreCase(manifest.checkpointEngine)
                 && !digests.containsKey("logical-delta.json")) {
@@ -1111,7 +1152,8 @@ public final class CheckpointStore {
                     || snapshot.path == null
                     || snapshot.sha256 == null
                     || snapshot.size < 0
-                    || SnapshotFilters.excluded(snapshot.path)) {
+                    || (SnapshotFilters.excluded(snapshot.path)
+                            && !SnapshotFilters.legacyPlayerFile(manifest, snapshot.path))) {
                 throw new IOException("Invalid world file metadata in manifest");
             }
             String relative = snapshot.path.replace('\\', '/');
@@ -1159,7 +1201,7 @@ public final class CheckpointStore {
         }
         Path sealPath = checkpoint.resolve("generation-seal.json");
         GenerationSeal seal =
-                AtomicFiles.readJson(sealPath, GenerationSeal.class, 16L * 1024L * 1024L);
+                AtomicFiles.readJson(sealPath, GenerationSeal.class, MAX_METADATA_BYTES);
         if (seal == null
                 || seal.formatVersion != manifest.generationSealFormatVersion
                 || !safeEquals(seal.parentCheckpointId, manifest.parentCheckpointId)

@@ -1,6 +1,6 @@
 # AntiCrash
 
-**Minecraft FabricサーバーMod** · AtsukiMC · **v1.2.0** · **LGPL-3.0-only**
+**Minecraft FabricサーバーMod** · AtsukiMC · **v1.2.1** · **LGPL-3.0-only**
 
 [英語版](README.md)
 
@@ -12,12 +12,12 @@ AntiCrashは、ワールドデータと対応する実行状態のチェック�
 
 ### 導入方法
 
-[Release 1.2.0](https://github.com/HikariServerDev/AntiCrash/releases/tag/1.2.0)から、Minecraftのバージョンに合ったJARをダウンロードしてください。Modはサーバーへ導入し、クライアントはVanillaのまま参加できます。Fabric APIは任意です。FakePlayer連携には対応するCarpetが必要です。
+[Release 1.2.1](https://github.com/HikariServerDev/AntiCrash/releases/tag/1.2.1)から、Minecraftのバージョンに合ったJARをダウンロードしてください。Modはサーバーへ導入し、クライアントはVanillaのまま参加できます。Fabric APIは任意です。FakePlayer連携には対応するCarpetが必要です。
 
 | 内容 | ファイル名 | 配置先 |
 | --- | --- | --- |
-| Mod | `AntiCrash-1.2.0+mc<VERSION>.jar` | サーバーの`mods/` |
-| Supervisor（任意） | `AntiCrash-Supervisor-1.2.0+mc<VERSION>.jar` | `mods/`の外にあるサーバーディレクトリ |
+| Mod | `AntiCrash-1.2.1+mc<VERSION>.jar` | サーバーの`mods/` |
+| Supervisor（任意） | `AntiCrash-Supervisor-1.2.1+mc<VERSION>.jar` | `mods/`の外にあるサーバーディレクトリ |
 
 ### 対応バージョン
 
@@ -53,14 +53,28 @@ AntiCrashは、ワールドデータと対応する実行状態のチェック�
 | `ASK` | ワールド読み込み前に、サーバーコンソールで`Y`または`N`を尋ねます。期限切れの場合、異常終了後は`Y`、正常終了後は`N`として扱います。 |
 | `MANUAL` | 異常終了後、明示的な復旧判断を待ちます。 |
 
-`/ac status`で進行状況、`/ac start`でゲーム内時間の再開、`/ac checkpoint now`でチェックポイントの作成、`/ac recovery verify`で復旧準備の状態を確認できます。初期設定では`/ac start`は権限レベル0、その他のコマンドはレベル4が必要です。
+初期設定の`LOGICAL_DELTA`では、差分の基準になるチェックポイントがないときに管理者が`/ac checkpoint base`を実行します。その後は自動保存に加え、`/ac checkpoint now`で随時保存できます。
+
+| 復旧時のコマンド | 確認・操作できること |
+| --- | --- |
+| `/ac status` | チャンクの準備状況と再開を保留している理由 |
+| `/ac recovery verify` | `OPTIMIZED`では記録された時刻とエンドの帰還ポータル座標、`STRICT`では各項目の照合結果 |
+| `/ac start` | 準備と検証が完了したワールドの再開 |
+
+初期設定では`/ac start`は権限レベル0、ほかのコマンドはレベル4が必要です。
+
+### 1.2.1への更新
+
+新しいチェックポイントはマニフェスト形式v5を使います。**1.2.0以前のAntiCrashではv5を復元できません。** 1.2.1は旧形式も読み込みます。帰還ポータルの記録がない場合、`OPTIMIZED`での表示は`UNRECORDED`です。
+
+Minecraft 26.xでは各ワールドクロックの時刻、1 tick未満の進み具合、速度、一時停止状態も照合します。初期設定ではクロックを含む保存に`PORTABLE_GENERATION`を使うため、保存時のディスクI/Oが増える場合があります。プレイヤーのデータ、統計、進捗のファイルは、`[player_snapshot.vanilla_files]`で個別に有効にした項目だけを復元します。
 
 ### Supervisor
 
 任意のSupervisorを使うと、クラッシュや制御された再起動の後にMinecraftを同じコンソールで再起動できます。`--`の後ろにサーバー起動コマンドを指定します。1.18.2の場合は次のとおりです。
 
 ```sh
-java -jar AntiCrash-Supervisor-1.2.0+mc1.18.2.jar --workdir /path/to/server -- java -jar fabric-server-launch.jar nogui
+java -jar AntiCrash-Supervisor-1.2.1+mc1.18.2.jar --workdir /path/to/server -- java -jar fabric-server-launch.jar nogui
 ```
 
 ライセンスは**GNU Lesser General Public License v3.0 only**（`LGPL-3.0-only`）です。

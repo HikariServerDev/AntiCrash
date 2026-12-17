@@ -1,7 +1,10 @@
 package com.atsukimc.anticrash.snapshot.logical;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -12,13 +15,18 @@ import com.atsukimc.anticrash.snapshot.SnapshotFile;
 import com.atsukimc.anticrash.snapshot.SnapshotResult;
 import com.atsukimc.anticrash.util.VersionChunkPos;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.TheEndGatewayBlockEntity;
 import net.minecraft.world.level.chunk.storage.RegionFile;
 
 import java.io.DataOutputStream;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -28,10 +36,16 @@ import java.util.UUID;
 class LogicalDeltaMaterializerTest {
     @TempDir Path temp;
 
+    @org.junit.jupiter.api.BeforeAll
+    static void bootstrapDimensionKeys() {
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+    }
+
     @Test
     void appliesChangedRegionAndEntityTombstoneWithCopyOnWrite() throws Exception {
         Path live = temp.resolve("live");
-        writeRegion(live, "region", new ChunkPos(0, 0), marker("before"));
+        writeRegion(overworld(live), "region", new ChunkPos(0, 0), marker("before"));
 
         UUID removed = UUID.fromString("00000000-0000-0000-0000-000000000001");
 
@@ -49,7 +63,7 @@ class LogicalDeltaMaterializerTest {
 
         list.add(entity);
         entities.put("Entities", list);
-        writeRegion(live, "entities", new ChunkPos(0, 0), entities);
+        writeRegion(overworld(live), "entities", new ChunkPos(0, 0), entities);
 
         Path parentWorld = temp.resolve("parent");
         SnapshotResult parentSnapshot =
@@ -83,21 +97,24 @@ class LogicalDeltaMaterializerTest {
         assertEquals(
                 "before",
                 VersionNbt.getString(
-                        readRegion(parentWorld, "region", new ChunkPos(0, 0)), "marker"));
+                        readRegion(overworld(parentWorld), "region", new ChunkPos(0, 0)),
+                        "marker"));
 
         assertEquals(
                 "after",
                 VersionNbt.getString(
-                        readRegion(destination, "region", new ChunkPos(0, 0)), "marker"));
+                        readRegion(overworld(destination), "region", new ChunkPos(0, 0)),
+                        "marker"));
 
-        assertNotSame(
-                parentWorld.resolve("region/r.0.0.mca").toRealPath(),
-                destination.resolve("region/r.0.0.mca").toRealPath());
+        assertFalse(
+                Files.isSameFile(
+                        overworld(parentWorld).resolve("region/r.0.0.mca"),
+                        overworld(destination).resolve("region/r.0.0.mca")));
 
         assertEquals(
                 0,
                 VersionNbt.listOrEmpty(
-                                readRegion(destination, "entities", new ChunkPos(0, 0)),
+                                readRegion(overworld(destination), "entities", new ChunkPos(0, 0)),
                                 "Entities",
                                 10)
                         .size());
@@ -105,7 +122,7 @@ class LogicalDeltaMaterializerTest {
         assertEquals(
                 1,
                 VersionNbt.listOrEmpty(
-                                readRegion(parentWorld, "entities", new ChunkPos(0, 0)),
+                                readRegion(overworld(parentWorld), "entities", new ChunkPos(0, 0)),
                                 "Entities",
                                 10)
                         .size());
@@ -115,8 +132,9 @@ class LogicalDeltaMaterializerTest {
     void emptyEntityChunkDeletesParentDataAndTombstoneNeverEditsAReplacedChunk() throws Exception {
         Path live = temp.resolve("live2");
         UUID returned = UUID.fromString("00000000-0000-0000-0000-000000000002");
-        writeRegion(live, "entities", new ChunkPos(0, 0), entityChunk(UUID.randomUUID()));
-        writeRegion(live, "entities", new ChunkPos(1, 0), entityChunk(returned));
+        writeRegion(
+                overworld(live), "entities", new ChunkPos(0, 0), entityChunk(UUID.randomUUID()));
+        writeRegion(overworld(live), "entities", new ChunkPos(1, 0), entityChunk(returned));
 
         Path parentWorld = temp.resolve("parent2");
         SnapshotResult parentSnapshot =
@@ -151,7 +169,7 @@ class LogicalDeltaMaterializerTest {
         Path destination = temp.resolve("materialized2");
         LogicalDeltaMaterializer.materialize(parentWorld, destination, parentFiles, delta);
 
-        Path directory = destination.resolve("entities");
+        Path directory = overworld(destination).resolve("entities");
 
         //? if <=1.20.4 {
         /*try (RegionFile region = new RegionFile(directory.resolve("r.0.0.mca"), directory, false)) {
@@ -163,13 +181,13 @@ class LogicalDeltaMaterializerTest {
                         directory,
                         false)) {
         //?}
-            assertEquals(false, region.hasChunk(new ChunkPos(0, 0)));
+            assertFalse(region.hasChunk(new ChunkPos(0, 0)));
         }
 
         assertEquals(
                 1,
                 VersionNbt.listOrEmpty(
-                                readRegion(destination, "entities", new ChunkPos(1, 0)),
+                                readRegion(overworld(destination), "entities", new ChunkPos(1, 0)),
                                 "Entities",
                                 10)
                         .size());
@@ -177,10 +195,99 @@ class LogicalDeltaMaterializerTest {
         assertEquals(
                 1,
                 VersionNbt.listOrEmpty(
-                                readRegion(parentWorld, "entities", new ChunkPos(0, 0)),
+                                readRegion(overworld(parentWorld), "entities", new ChunkPos(0, 0)),
                                 "Entities",
                                 10)
                         .size());
+    }
+
+    private static Path overworld(Path world) {
+        //? if <=1.21.11 {
+        /*return world;
+        *///?} else {
+        return world.resolve("dimensions/minecraft/overworld");
+        //?}
+    }
+
+    @Test
+    void endGatewayCoordinatesSurviveDeltaWithoutTouchingParentOrNeighbors() throws Exception {
+        Path parent = temp.resolve("parentEnd");
+        Path result = temp.resolve("resultEnd");
+        //? if <=1.21.11 {
+        /*String end = "DIM1";
+        *///?} else {
+        String end = "dimensions/minecraft/the_end";
+        //?}
+        ChunkPos chunk = new ChunkPos(-33, 7);
+        writeRegion(parent.resolve(end), "region", chunk, marker("old"));
+        Path sibling = Path.of(end, "region", "r.-2.0.mca.anticrash-cow");
+        Files.writeString(parent.resolve(sibling), "unrelated");
+        // Vanilla changed both the tag name and the coordinate encoding across releases.
+        BlockPos position = new BlockPos(-521, 80, 116);
+        BlockPos exit = new BlockPos(-874, 76, 1132);
+        var state = Blocks.END_GATEWAY.defaultBlockState();
+        var entity = new TheEndGatewayBlockEntity(position, state);
+        entity.setExitPosition(exit, true);
+        CompoundTag gateway = saveGateway(entity);
+        entity.setExitPosition(exit.above(), true);
+        assertNotEquals(
+                gateway, saveGateway(entity), "A one-block change must affect the saved exit");
+        ListTag blockEntities = new ListTag();
+        blockEntities.add(gateway);
+        CompoundTag updated = new CompoundTag();
+        updated.put("block_entities", blockEntities);
+        LogicalChunkDelta changed = new LogicalChunkDelta();
+        changed.dimension = "minecraft:the_end";
+        changed.packedPosition = VersionChunkPos.pack(chunk);
+        changed.payloadBase64 = NbtCodec.encode(updated);
+        LogicalDelta delta = new LogicalDelta();
+        delta.exact = true;
+        delta.addChunk(changed);
+        LogicalDeltaMaterializer.materialize(parent, result, Map.of(), delta);
+        CompoundTag stored = readRegion(result.resolve(end), "region", chunk);
+        assertEquals(updated, stored);
+        var payload = VersionNbt.getCompound(VersionNbt.list(stored, "block_entities", 10), 0);
+        //? if <=1.20.4 {
+        /*var restored = BlockEntity.loadStatic(position, state, payload);
+        *///?} else {
+        var restored =
+                BlockEntity.loadStatic(
+                        position, state, payload, net.minecraft.core.RegistryAccess.EMPTY);
+        //?}
+        assertEquals(
+                gateway, saveGateway(assertInstanceOf(TheEndGatewayBlockEntity.class, restored)));
+        assertEquals(marker("old"), readRegion(parent.resolve(end), "region", chunk));
+        assertEquals("unrelated", Files.readString(result.resolve(sibling)));
+    }
+
+    private static CompoundTag saveGateway(TheEndGatewayBlockEntity gateway) {
+        //? if <=1.20.4 {
+        /*return gateway.saveWithFullMetadata();
+        *///?} else {
+        return gateway.saveWithFullMetadata(net.minecraft.core.RegistryAccess.EMPTY);
+        //?}
+    }
+
+    @Test
+    void malformedDimensionCannotWriteOutsideItsOwnFolder() throws Exception {
+        Path parent = Files.createDirectory(temp.resolve("parentUnsafe"));
+        for (String id :
+                new String[] {
+                    "mod:" + temp.resolve("escape"), "mod:.", "mod:a/../b", "mod:a//b", "mod:"
+                }) {
+            LogicalDelta delta = new LogicalDelta();
+            delta.exact = true;
+            LogicalChunkDelta changed = new LogicalChunkDelta();
+            changed.dimension = id;
+            changed.payloadBase64 = NbtCodec.encode(marker("bad"));
+            delta.addChunk(changed);
+            Path result = temp.resolve(UUID.randomUUID().toString());
+            assertThrows(
+                    IOException.class,
+                    () -> LogicalDeltaMaterializer.materialize(parent, result, Map.of(), delta),
+                    id);
+        }
+        assertFalse(Files.exists(temp.resolve("escape")));
     }
 
     private static CompoundTag entityChunk(UUID... uuids) {

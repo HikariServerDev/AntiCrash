@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.1 — world time and safe recovery
+
+- Check world time and recorded End exit portal coordinates before sealing, before exchanging world directories and before game ticks resume.
+- Verify Minecraft 26.x clock IDs, ticks, fractional progress, rate and pause state. Include clocks consistently in runtime fingerprints and handle unmodified clocks omitted by older saves.
+- Read the exit portal from each 26.x dimension that hosts a dragon fight, including custom dimensions.
+- Resolve dimension storage with the target Minecraft API and honor the 26.x player directory layout.
+- Record opt-in player stores in manifest v5. AntiCrash 1.2.1 reads older checkpoints, but older versions cannot restore v5.
+- Reject overlapping restore trees, unsafe paths and oversized metadata before they can displace usable data. Preserve ambiguous interrupted restores for inspection.
+
 ## 1.2.0 — recovery safeguards
 
 - Require the configured start permission for both start commands. The recovery alias also requires recovery permission.

@@ -10,8 +10,19 @@ import java.util.List;
 import java.util.Map;
 
 public final class CheckpointManifest {
-    /** Version 4 adds the Exact-Epoch semantic delta engine evidence. */
-    public int formatVersion = 4;
+    /**
+     * v5 binds the selected Vanilla player stores (including an empty store) to the manifest
+     * and extends the world fingerprint with the recorded End exit. Old readers must reject v5:
+     * on 26.x they would replace the live world without carrying forward players/.
+     */
+    public static final int CURRENT_FORMAT_VERSION = 5;
+
+    public int formatVersion = CURRENT_FORMAT_VERSION;
+    public final Map<String, String> vanillaFileDigests = new LinkedHashMap<>();
+
+    public boolean hasSupportedFormat() {
+        return formatVersion >= 1 && formatVersion <= CURRENT_FORMAT_VERSION;
+    }
 
     public String antiCrashVersion = AntiCrashMod.VERSION;
 

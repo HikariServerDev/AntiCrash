@@ -7,9 +7,10 @@ import com.atsukimc.anticrash.snapshot.FileFacts;
 import com.atsukimc.anticrash.snapshot.JavaIncrementalBackend;
 import com.atsukimc.anticrash.snapshot.SnapshotFile;
 import com.atsukimc.anticrash.snapshot.SnapshotResult;
+import com.atsukimc.anticrash.snapshot.WorldLocator;
+import com.atsukimc.anticrash.util.AtomicFiles;
 import com.atsukimc.anticrash.util.Hashing;
 import com.atsukimc.anticrash.util.VersionChunkPos;
-import com.atsukimc.anticrash.util.VersionIds;
 
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -19,7 +20,6 @@ import net.minecraft.world.level.chunk.storage.RegionFile;
 
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -147,7 +147,7 @@ public final class LogicalDeltaMaterializer {
             throws IOException {
         ChunkPos chunk = VersionChunkPos.unpack(packed);
 
-        Path dimensionRoot = dimensionRoot(world, dimension);
+        Path dimensionRoot = WorldLocator.dimensionRoot(world, dimension);
         Path directory = dimensionRoot.resolve(directoryName);
         Files.createDirectories(directory);
 
@@ -195,7 +195,7 @@ public final class LogicalDeltaMaterializer {
             Path world, String dimension, long packed, String directoryName) throws IOException {
         ChunkPos chunk = VersionChunkPos.unpack(packed);
 
-        Path directory = dimensionRoot(world, dimension).resolve(directoryName);
+        Path directory = WorldLocator.dimensionRoot(world, dimension).resolve(directoryName);
         Path file =
                 directory.resolve(
                         "r."
@@ -243,7 +243,7 @@ public final class LogicalDeltaMaterializer {
             throws IOException {
         ChunkPos chunk = VersionChunkPos.unpack(packed);
 
-        Path directory = dimensionRoot(world, dimension).resolve("entities");
+        Path directory = WorldLocator.dimensionRoot(world, dimension).resolve("entities");
         Path file =
                 directory.resolve(
                         "r."
@@ -323,37 +323,21 @@ public final class LogicalDeltaMaterializer {
         }
     }
 
-    private static Path dimensionRoot(Path world, String dimension) throws IOException {
-        if ("minecraft:overworld".equals(dimension)) return world;
-        if ("minecraft:the_nether".equals(dimension)) return world.resolve("DIM-1");
-        if ("minecraft:the_end".equals(dimension)) return world.resolve("DIM1");
-        var identifier = VersionIds.tryParse(dimension);
-        if (identifier == null
-                || identifier.getNamespace().contains("..")
-                || identifier.getPath().contains("..")) {
-            throw new IOException("Unsafe dimension id in logical delta: " + dimension);
-        }
-        return world.resolve("dimensions")
-                .resolve(identifier.getNamespace())
-                .resolve(identifier.getPath());
-    }
-
     private static void copyOnWrite(Path file) throws IOException {
         if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return;
         if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Unsafe logical delta target: " + file);
         }
-        Path temporary = file.resolveSibling(file.getFileName() + ".anticrash-cow");
-        Files.deleteIfExists(temporary);
-        Files.copy(file, temporary, StandardCopyOption.COPY_ATTRIBUTES);
+        Path temporary = Files.createTempFile(file.getParent(), ".anticrash-cow-", ".tmp");
         try {
-            Files.move(
-                    temporary,
+            Files.copy(
                     file,
+                    temporary,
                     StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException unsupported) {
-            Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+                    StandardCopyOption.COPY_ATTRIBUTES);
+            AtomicFiles.moveAtomically(temporary, file);
+        } finally {
+            Files.deleteIfExists(temporary);
         }
     }
 

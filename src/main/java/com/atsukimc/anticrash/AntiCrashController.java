@@ -23,12 +23,12 @@ import com.atsukimc.anticrash.restart.RestartCoordinator;
 import com.atsukimc.anticrash.runtime.*;
 import com.atsukimc.anticrash.snapshot.CheckpointCandidate;
 import com.atsukimc.anticrash.snapshot.CheckpointManifest;
+import com.atsukimc.anticrash.snapshot.CheckpointStore;
 import com.atsukimc.anticrash.snapshot.CrashRawManager;
 import com.atsukimc.anticrash.snapshot.WorldLocator;
 import com.atsukimc.anticrash.util.AtomicFiles;
 import com.atsukimc.anticrash.util.VersionChunkPos;
 import com.atsukimc.anticrash.util.VersionIds;
-import com.google.gson.reflect.TypeToken;
 
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.ChatFormatting;
@@ -46,9 +46,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.lang.reflect.Type;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -63,10 +60,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class AntiCrashController {
     private static final Logger BOOT_LOGGER = LoggerFactory.getLogger("anticrash");
 
-    /** Accommodates bounded v3 exact scheduled-tick queues without accepting unbounded JSON. */
-    private static final long MAX_RUNTIME_CAPSULE_BYTES = 64L * 1024L * 1024L;
-
-    private static final long MAX_PLAYER_SNAPSHOT_BYTES = 64L * 1024L * 1024L;
     private final Path configFile;
     private final AntiCrashConfig config;
     private final InternalStateManager internal;
@@ -760,12 +753,14 @@ public final class AntiCrashController {
                 AtomicFiles.readJson(
                         checkpoint.resolve("runtime-capsule.json"),
                         RuntimeCapsule.class,
-                        MAX_RUNTIME_CAPSULE_BYTES);
+                        RuntimeCapsule.MAX_JSON_BYTES);
         if (capsule == null) throw new IOException("Runtime capsule is missing");
         List<PlayerSnapshotData> savedPlayers =
-                readList(checkpoint.resolve("players.json"), PlayerSnapshotData.class);
+                CheckpointStore.readPlayerSnapshots(
+                        checkpoint.resolve("players.json"), PlayerSnapshotData.class);
         List<FakePlayerSnapshot> savedFakePlayers =
-                readList(checkpoint.resolve("fakeplayers.json"), FakePlayerSnapshot.class);
+                CheckpointStore.readPlayerSnapshots(
+                        checkpoint.resolve("fakeplayers.json"), FakePlayerSnapshot.class);
         RecoveryPayloadValidator.validate(manifest, capsule, savedPlayers, savedFakePlayers);
         // Keep a validated legacy capsule available for the diagnostic command even when STRICT
         // later rejects it for missing v6 equivalence fields. It is never used to start a world.
@@ -790,6 +785,7 @@ public final class AntiCrashController {
         playerSnapshots.load(savedPlayers);
         CarpetIntegration.validateSnapshots(savedFakePlayers, config);
         transitionOrThrow(AntiCrashState.RESTORING);
+        WorldStateIntegrity.verifyRestored(server, capsule);
         blockEventRestore = runtime.restore(server, capsule);
         if (blockEventRestore.failed > 0)
             throw new IOException("Block event restore failed: " + blockEventRestore.failed);
@@ -958,6 +954,7 @@ public final class AntiCrashController {
                                         : lastEquivalenceReport.blockingReason));
             }
         }
+        WorldStateIntegrity.verifyRestored(server, pendingRuntimeCapsule);
         if (consistency != null) consistency.onRecovery(selectedCheckpointId);
         transitionOrThrow(AntiCrashState.READY_TO_START);
         logger.normalKey(
@@ -1003,7 +1000,10 @@ public final class AntiCrashController {
             // the operator can inspect/adjust configuration and start a fresh recovery attempt.
             states.set(AntiCrashState.RECOVERY_FROZEN);
         } else {
-            forceStartEligible = worldRestored && !(exception instanceof StatePersistenceException);
+            forceStartEligible =
+                    worldRestored
+                            && !(exception instanceof StatePersistenceException)
+                            && !(exception instanceof WorldStateIntegrity.Mismatch);
             states.set(AntiCrashState.RECOVERY_FAILED);
         }
         internal.updateRecovery(data -> data.lastError = bootError);
@@ -1027,28 +1027,6 @@ public final class AntiCrashController {
             throw new StatePersistenceException("Could not persist " + state + " state");
     }
 
-    private <T> List<T> readList(Path path, Class<T> type) throws IOException {
-        // Every committed checkpoint contains both list files, even when the list is empty.
-        // Treat disappearance or a symlink swap after integrity verification as corruption,
-        // rather than silently turning it into an authenticated empty payload.
-        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(path)) {
-            throw new IOException(
-                    "Required checkpoint payload is missing or unsafe: " + path.getFileName());
-        }
-        Type listType = TypeToken.getParameterized(List.class, type).getType();
-        final List<T> value;
-        try {
-            value =
-                    AtomicFiles.GSON.fromJson(
-                            AtomicFiles.readText(path, MAX_PLAYER_SNAPSHOT_BYTES), listType);
-        } catch (RuntimeException exception) {
-            throw new IOException("Malformed checkpoint payload: " + path.getFileName(), exception);
-        }
-        if (value == null)
-            throw new IOException("Checkpoint payload is not a JSON list: " + path.getFileName());
-        return value;
-    }
-
     public void onTickEnd(MinecraftServer server) {
         if (this.server != server) return;
         if (states.get() == AntiCrashState.WAITING_FOR_CHUNKS) {
@@ -1065,6 +1043,13 @@ public final class AntiCrashController {
         resolveAskTimeout();
         if (pendingStart && states.get() == AntiCrashState.STARTING && !awaitPermanentTickets()) {
             pendingStart = false;
+            // Automatic starts and a delayed ticket handoff can bypass the command-time check.
+            try {
+                WorldStateIntegrity.verifyRestored(server, equivalenceExpectedCapsule);
+            } catch (WorldStateIntegrity.Mismatch mismatch) {
+                failRecoverySetup(mismatch);
+                return;
+            }
             if (states.set(AntiCrashState.RUNNING)) {
                 chunks.armRelease();
                 // The recovery is complete. Clearing the selection keeps a later /ac freeze and
@@ -1498,10 +1483,17 @@ public final class AntiCrashController {
                                 EquivalenceCategory.REDSTONE_RUNTIME,
                                 EquivalenceCategory.WORLD_RUNTIME));
         categories.addAll(RuntimeExtensionSnapshot.CATEGORIES);
+        // Older capsules predate the exit-portal observation. Compare the same fields on both
+        // sides.
+        List<String> worldLines = RuntimeFingerprint.worldLines(actual, expected);
         StringBuilder summary = new StringBuilder();
         for (String category : categories) {
             String want = expected.expectedFingerprints.get(category);
-            String have = actual.expectedFingerprints.get(category);
+            boolean worldRuntime = category.equals(EquivalenceCategory.WORLD_RUNTIME);
+            String have =
+                    worldRuntime
+                            ? RuntimeFingerprint.hashLines(worldLines)
+                            : actual.expectedFingerprints.get(category);
             Integer wantCount = expected.runtimeExtensionCounts.get(category);
             Integer haveCount = actual.runtimeExtensionCounts.get(category);
             String result = RuntimeExtensionSnapshot.verdict(want, have, wantCount, haveCount);
@@ -1519,13 +1511,19 @@ public final class AntiCrashController {
                 String detail =
                         RuntimeDiff.describe(
                                 RuntimeExtensionSnapshot.diagnosticLines(expected, category),
-                                RuntimeExtensionSnapshot.diagnosticLines(actual, category),
+                                worldRuntime
+                                        ? worldLines
+                                        : RuntimeExtensionSnapshot.diagnosticLines(
+                                                actual, category),
                                 3);
                 if (detail.length() > 700) detail = detail.substring(0, 700) + "...";
                 degradeRecovery(category, detail.isEmpty() ? result : result + " (" + detail + ")");
             }
             if (summary.length() > 0) summary.append(", ");
             summary.append(category).append('=').append(result);
+        }
+        if (!expected.hasEndExitObservation() && actual.hasEndExitObservation()) {
+            summary.append(", END_EXIT_PORTAL=MISSING_FROM_OLD_FORMAT");
         }
         summary.append(", PISTON_RUNTIME=").append(lastPistonVerification);
         String fakePlayers = verifyFakePlayerUse();
@@ -2187,6 +2185,24 @@ public final class AntiCrashController {
 
     /** Renders the current contract report for /ac recovery verify and /ac debug equivalence. */
     public String renderEquivalence(boolean verbose) {
+        if (!"STRICT".equalsIgnoreCase(config.recovery.fidelity)
+                && equivalenceExpectedCapsule != null
+                && equivalenceExpectedCapsule.formatVersion >= 6) {
+            try {
+                WorldStateIntegrity.verifyRestored(server, equivalenceExpectedCapsule);
+                return reason(
+                        "diagnostics.world_state.match",
+                        selectedCheckpointId,
+                        equivalenceExpectedCapsule.hasEndExitObservation()
+                                ? "MATCH"
+                                : "UNRECORDED");
+            } catch (WorldStateIntegrity.Mismatch mismatch) {
+                return reason(
+                        "diagnostics.world_state.mismatch",
+                        selectedCheckpointId,
+                        mismatch.getMessage());
+            }
+        }
         refreshEquivalenceReport();
         if (lastEquivalenceReport == null) {
             lastEquivalenceReport =
@@ -2299,6 +2315,13 @@ public final class AntiCrashController {
     private String startValidationReason(boolean force) {
         AntiCrashState state = states.get();
         if (state == AntiCrashState.RECOVERY_DECISION) return reason("start.reason.ask_pending");
+        if (states.canResumeWithStart() || state == AntiCrashState.RECOVERY_FAILED) {
+            try {
+                WorldStateIntegrity.verifyRestored(server, equivalenceExpectedCapsule);
+            } catch (WorldStateIntegrity.Mismatch mismatch) {
+                return reason("start.reason.world_state");
+            }
+        }
         if ("STRICT".equalsIgnoreCase(config.recovery.fidelity)) {
             if (strictBlocked) return reason("start.reason.equivalence", equivalenceBlockerText());
             if (equivalenceExpectedCapsule != null
@@ -2408,7 +2431,8 @@ public final class AntiCrashController {
         if (checkpoint == null) throw new IOException("Selected checkpoint is missing");
         CheckpointManifest manifest = checkpoints.verifyRecoveryPayloads(checkpoint);
         List<FakePlayerSnapshot> saved =
-                readList(checkpoint.resolve("fakeplayers.json"), FakePlayerSnapshot.class);
+                CheckpointStore.readPlayerSnapshots(
+                        checkpoint.resolve("fakeplayers.json"), FakePlayerSnapshot.class);
         if (saved.size() != manifest.fakePlayerCount) {
             throw new IOException(
                     "FakePlayer snapshot count does not match the checkpoint manifest");

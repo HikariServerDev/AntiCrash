@@ -4,6 +4,7 @@ import com.atsukimc.anticrash.config.AntiCrashConfig;
 import com.atsukimc.anticrash.logging.AntiCrashLogger;
 import com.atsukimc.anticrash.snapshot.CheckpointManifest;
 import com.atsukimc.anticrash.snapshot.CheckpointStore;
+import com.atsukimc.anticrash.snapshot.SavedWorldState;
 import com.atsukimc.anticrash.snapshot.SnapshotFile;
 import com.atsukimc.anticrash.snapshot.SnapshotFilters;
 import com.atsukimc.anticrash.snapshot.SnapshotManager;
@@ -22,10 +23,15 @@ import java.nio.file.StandardCopyOption;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /** Pre-world-load restore. It never writes a world that Minecraft has opened. */
 public final class WorldRestorer {
     private static final long MAX_TRANSACTION_BYTES = 64L * 1024L;
+    private static final String UUID_NAME =
+            "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+    private static final Pattern STAGE = Pattern.compile("(?:cp-[0-9]{6,18}|raw)-" + UUID_NAME);
+    private static final Pattern BACKUP = Pattern.compile("[.]live-backup-" + UUID_NAME);
     private final CheckpointStore store;
     private final AntiCrashConfig config;
     private final AntiCrashLogger logger;
@@ -53,7 +59,8 @@ public final class WorldRestorer {
         this.store = store;
         this.config = config;
         this.logger = logger;
-        this.workRoot = internalRoot.resolve("restore-work");
+        PathSafety.rejectSymlink(internalRoot);
+        this.workRoot = internalRoot.resolve("restore-work").toAbsolutePath().normalize();
         this.expectedLiveWorld =
                 expectedLiveWorld == null ? null : expectedLiveWorld.toAbsolutePath().normalize();
         if (Files.exists(workRoot, LinkOption.NOFOLLOW_LINKS)) {
@@ -65,15 +72,12 @@ public final class WorldRestorer {
         discardAbandonedStages();
     }
 
-    /**
-     * Drops staging trees left by a JVM that died mid-restore. A stage is only ever valid inside
-     * one restoreCheckpoint call, so anything present at construction time is dead weight.
-     */
+    /** An unreferenced live backup may be the last intact world. Only clean owned stages. */
     private void discardAbandonedStages() {
         try (var stream = Files.list(workRoot)) {
             for (Path stage : stream.toList()) {
-                if (!Files.isDirectory(stage, LinkOption.NOFOLLOW_LINKS)
-                        || Files.isSymbolicLink(stage)) continue;
+                if (!STAGE.matcher(stage.getFileName().toString()).matches()
+                        || !Files.isDirectory(stage, LinkOption.NOFOLLOW_LINKS)) continue;
                 SnapshotManager.deleteTree(stage);
                 logger.importantKey("restore.abandoned_stage_removed", stage.getFileName());
             }
@@ -84,7 +88,7 @@ public final class WorldRestorer {
 
     public CheckpointManifest restoreCheckpoint(Path checkpoint, Path liveWorld)
             throws IOException {
-        validateLiveWorldPath(liveWorld);
+        validateNewRestore(liveWorld);
         CheckpointManifest manifest = store.verifyForIncrementalReuse(checkpoint);
         if (Files.exists(liveWorld)) validateTree(liveWorld);
         Path stage =
@@ -97,6 +101,7 @@ public final class WorldRestorer {
             Set<String> expected = new HashSet<>();
             for (SnapshotFile snapshotFile : manifest.worldFiles) {
                 String relative = snapshotFile.path.replace('\\', '/');
+                if (SnapshotFilters.legacyPlayerFile(manifest, relative)) continue;
                 if (!expected.add(relative) || SnapshotFilters.excluded(relative))
                     throw new IOException("Invalid world file in manifest: " + relative);
                 Path source =
@@ -120,23 +125,20 @@ public final class WorldRestorer {
                 }
             }
             copyExcludedLiveFiles(liveWorld, stage.resolve("world"));
-            VanillaFileSnapshot.restore(checkpoint, stage.resolve("world"), config);
+            VanillaFileSnapshot.restore(checkpoint, stage.resolve("world"), config, manifest);
             validateTree(stage.resolve("world"));
+            SavedWorldState.verifyStaged(checkpoint, stage.resolve("world"), manifest);
             commitStagedWorld(
                     stage, stage.resolve("world"), liveWorld, checkpoint.getFileName().toString());
             logger.importantKey("restore.world_files", checkpoint.getFileName());
         } finally {
-            try {
-                SnapshotManager.deleteTree(stage);
-            } catch (Exception cleanup) {
-                logger.verboseKey("restore.stage_cleanup_failed", cleanup.getMessage());
-            }
+            cleanupStage(stage);
         }
         return manifest;
     }
 
     public void restoreCrashRaw(Path raw, Path liveWorld) throws IOException {
-        validateLiveWorldPath(liveWorld);
+        validateNewRestore(liveWorld);
         Path source = PathSafety.requireChild(raw, raw.resolve("world"));
         if (!Files.isDirectory(source)) throw new IOException("Crash-raw world is missing");
         if (Files.exists(liveWorld)) validateTree(liveWorld);
@@ -151,11 +153,17 @@ public final class WorldRestorer {
                     stage, stage.resolve("world"), liveWorld, raw.getFileName().toString());
             logger.importantKey("restore.crashraw", raw.getFileName());
         } finally {
-            try {
-                SnapshotManager.deleteTree(stage);
-            } catch (Exception cleanup) {
-                logger.verboseKey("restore.stage_cleanup_failed", cleanup.getMessage());
-            }
+            cleanupStage(stage);
+        }
+    }
+
+    private void cleanupStage(Path stage) {
+        // After PREPARED the transaction owns the stage, including on an I/O failure.
+        if (!Files.notExists(transactionFile(), LinkOption.NOFOLLOW_LINKS)) return;
+        try {
+            SnapshotManager.deleteTree(stage);
+        } catch (IOException cleanup) {
+            logger.verboseKey("restore.stage_cleanup_failed", cleanup.getMessage());
         }
     }
 
@@ -164,8 +172,7 @@ public final class WorldRestorer {
      */
     private static void copyExcludedLiveFiles(Path live, Path staged) throws IOException {
         if (!Files.exists(live, LinkOption.NOFOLLOW_LINKS)) return;
-        String[] names = {"playerdata", "stats", "advancements", "session.lock"};
-        for (String name : names) {
+        for (String name : SnapshotFilters.LIVE_ROOTS) {
             Path source = live.resolve(name);
             if (!Files.exists(source, LinkOption.NOFOLLOW_LINKS)) continue;
             PathSafety.rejectSymlink(source);
@@ -186,7 +193,7 @@ public final class WorldRestorer {
      */
     private void commitStagedWorld(Path stage, Path stagedWorld, Path liveWorld, String sourceId)
             throws IOException {
-        validateLiveWorldPath(liveWorld);
+        validateNewRestore(liveWorld);
         Path backup = workRoot.resolve(".live-backup-" + UUID.randomUUID()).normalize();
         PathSafety.requireChild(workRoot, backup);
         RestoreTransaction transaction =
@@ -197,26 +204,43 @@ public final class WorldRestorer {
                         "PREPARED",
                         sourceId);
         writeTransaction(transaction);
-        boolean hadLive = Files.exists(liveWorld, LinkOption.NOFOLLOW_LINKS);
-        try {
-            if (hadLive) moveDirectoryAtomically(liveWorld, backup);
-            writeTransaction(transaction.withStatus("COMMITTING"));
-            Files.createDirectories(liveWorld.getParent());
-            moveDirectoryAtomically(stagedWorld, liveWorld);
-            writeTransaction(transaction.withStatus("COMPLETE"));
-            if (Files.exists(backup, LinkOption.NOFOLLOW_LINKS)) SnapshotManager.deleteTree(backup);
-            Files.deleteIfExists(transactionFile());
-            AtomicFiles.forceDirectory(liveWorld.getParent());
-        } catch (IOException exception) {
-            // Leave the marker and backup in place.  Constructor recovery is the only safe place
-            // to decide whether the old or the new directory was installed.
-            throw exception;
+        if (directoryExists(liveWorld)) {
+            moveDirectoryAtomically(liveWorld, backup);
         }
+        writeTransaction(transaction.withStatus("COMMITTING"));
+        Files.createDirectories(liveWorld.getParent());
+        moveDirectoryAtomically(stagedWorld, liveWorld);
+        AtomicFiles.forceDirectory(liveWorld.getParent());
+        writeTransaction(transaction.withStatus("COMPLETE"));
+        if (Files.exists(backup, LinkOption.NOFOLLOW_LINKS)) SnapshotManager.deleteTree(backup);
+        Files.deleteIfExists(transactionFile());
+        AtomicFiles.forceDirectory(workRoot);
+    }
+
+    private static Path absoluteMarkerPath(String value) throws IOException {
+        try {
+            Path path = Path.of(value);
+            if (!path.isAbsolute() || !path.equals(path.normalize())) {
+                throw new IOException("Non-canonical restore transaction path");
+            }
+            return path;
+        } catch (java.nio.file.InvalidPathException invalid) {
+            throw new IOException("Invalid restore transaction path", invalid);
+        }
+    }
+
+    private Path workEntry(String value, Pattern name) throws IOException {
+        Path path = absoluteMarkerPath(value);
+        if (!workRoot.equals(path.getParent())
+                || !name.matcher(path.getFileName().toString()).matches()) {
+            throw new IOException("Unexpected restore transaction directory");
+        }
+        return path;
     }
 
     private void recoverInterruptedTransaction() throws IOException {
         Path file = transactionFile();
-        if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return;
+        if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return;
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
                 || Files.isSymbolicLink(file)
                 || Files.size(file) > MAX_TRANSACTION_BYTES) {
@@ -234,66 +258,74 @@ public final class WorldRestorer {
                 || transaction.backupPath == null
                 || transaction.stagePath == null)
             throw new IOException("Incomplete restore transaction marker");
-        Path backup = PathSafety.requireChild(workRoot, Path.of(transaction.backupPath));
-        Path stage = PathSafety.requireChild(workRoot, Path.of(transaction.stagePath));
-        Path live = Path.of(transaction.livePath).toAbsolutePath().normalize();
-        if (!live.isAbsolute())
-            throw new IOException("Restore transaction live path is not absolute");
+        if (transaction.status == null
+                || !Set.of("PREPARED", "COMMITTING", "COMPLETE").contains(transaction.status)
+                || expectedLiveWorld == null) {
+            throw new IOException("Unverified restore transaction status or live world");
+        }
+        Path backup = workEntry(transaction.backupPath, BACKUP);
+        Path stage = workEntry(transaction.stagePath, STAGE);
+        String stageName = stage.getFileName().toString();
+        if (transaction.sourceId == null
+                || (!stageName.startsWith("raw-")
+                        && (!transaction.sourceId.matches("cp-[0-9]{6,18}")
+                                || !stageName.startsWith(transaction.sourceId + "-")))) {
+            throw new IOException("Restore transaction stage does not match its source");
+        }
+        Path live = absoluteMarkerPath(transaction.livePath);
         validateLiveWorldPath(live);
-        if (Files.exists(live, LinkOption.NOFOLLOW_LINKS)
-                && !Files.isDirectory(live, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("Restore transaction live path is not a directory");
-        }
-        if (Files.exists(live, LinkOption.NOFOLLOW_LINKS)) PathSafety.rejectSymlink(live);
-        if (Files.exists(backup, LinkOption.NOFOLLOW_LINKS)) {
-            PathSafety.rejectSymlink(backup);
-            if (!Files.isDirectory(backup, LinkOption.NOFOLLOW_LINKS)) {
-                throw new IOException("Restore transaction backup is not a directory");
-            }
-        }
-        if (Files.exists(stage, LinkOption.NOFOLLOW_LINKS)) {
-            PathSafety.rejectSymlink(stage);
-            if (!Files.isDirectory(stage, LinkOption.NOFOLLOW_LINKS)) {
-                throw new IOException("Restore transaction staging root is not a directory");
-            }
-        }
+        boolean liveExists = directoryExists(live);
+        boolean backupExists = directoryExists(backup);
+        directoryExists(stage);
         Path stagedWorld = stage.resolve("world");
-        if (Files.exists(stagedWorld, LinkOption.NOFOLLOW_LINKS)) {
-            PathSafety.rejectSymlink(stagedWorld);
+        boolean stagedWorldExists = directoryExists(stagedWorld);
+        if ("COMPLETE".equals(transaction.status) && stagedWorldExists) {
+            throw new IOException("Completed restore transaction still has an uninstalled world");
+        }
+        if (liveExists
+                && backupExists
+                && (stagedWorldExists || "PREPARED".equals(transaction.status))) {
+            throw new IOException(
+                    "Ambiguous restore transaction; preserving live world, backup and stage");
         }
 
-        boolean liveExists = Files.exists(live, LinkOption.NOFOLLOW_LINKS);
-        boolean backupExists = Files.exists(backup, LinkOption.NOFOLLOW_LINKS);
-        boolean stagedWorldExists = Files.isDirectory(stagedWorld, LinkOption.NOFOLLOW_LINKS);
-        if (!liveExists && backupExists) {
+        if (!liveExists) {
+            // A backup takes priority after the first rename. When installing into a missing
+            // world, the intact stage may be the only copy available.
+            if (!backupExists && !stagedWorldExists) {
+                throw new IOException("Restore transaction has neither live nor backup world");
+            }
+            Path source = backupExists ? backup : stagedWorld;
+            validateTree(source);
             Files.createDirectories(live.getParent());
-            moveDirectoryAtomically(backup, live);
-            liveExists = true;
-            backupExists = false;
-        } else if (!liveExists && !backupExists && stagedWorldExists) {
-            // The destination did not exist before the exchange.  Complete the second rename
-            // from the fully staged tree instead of treating an otherwise recoverable restore as
-            // a mixed-world failure.
-            Files.createDirectories(live.getParent());
-            moveDirectoryAtomically(stagedWorld, live);
-            liveExists = true;
-            stagedWorldExists = false;
-        } else if (liveExists && backupExists) {
-            // The second rename completed; the new live directory is complete, and the backup is
-            // now only an old immutable copy left by a crash before cleanup.
+            moveDirectoryAtomically(source, live);
+            AtomicFiles.forceDirectory(live.getParent());
+        } else if (backupExists) {
+            validateTree(live);
             SnapshotManager.deleteTree(backup);
-            backupExists = false;
         }
-        if (!liveExists)
-            throw new IOException("Restore transaction has neither live nor backup world");
-        if (stagedWorldExists) SnapshotManager.deleteTree(stage);
-        if (!backupExists && Files.exists(backup, LinkOption.NOFOLLOW_LINKS))
-            SnapshotManager.deleteTree(backup);
+        SnapshotManager.deleteTree(stage);
         Files.deleteIfExists(file);
+        AtomicFiles.forceDirectory(workRoot);
+    }
+
+    private static boolean directoryExists(Path path) throws IOException {
+        if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) return false;
+        if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Unsafe or inaccessible restore directory: " + path);
+        }
+        return true;
     }
 
     private Path transactionFile() {
         return workRoot.resolve("restore-transaction.json");
+    }
+
+    private void validateNewRestore(Path liveWorld) throws IOException {
+        validateLiveWorldPath(liveWorld);
+        if (!Files.notExists(transactionFile(), LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("A previous restore transaction still needs recovery");
+        }
     }
 
     private void validateLiveWorldPath(Path liveWorld) throws IOException {
@@ -302,8 +334,8 @@ public final class WorldRestorer {
             throw new IOException(
                     "Restore transaction names an unexpected live World: " + normalized);
         }
-        if (normalized.equals(workRoot) || normalized.startsWith(workRoot)) {
-            throw new IOException("Live World may not be inside restore-work: " + normalized);
+        if (workRoot.startsWith(normalized) || normalized.startsWith(workRoot)) {
+            throw new IOException("Live World overlaps restore-work: " + normalized);
         }
     }
 
@@ -321,8 +353,30 @@ public final class WorldRestorer {
         }
     }
 
-    private record RestoreTransaction(
-            String livePath, String backupPath, String stagePath, String status, String sourceId) {
+    // The Gson bundled with older Minecraft versions cannot deserialize Java records.
+    // Retain the original JSON fields for interrupted restores across upgrades.
+    private static final class RestoreTransaction {
+        private String livePath;
+        private String backupPath;
+        private String stagePath;
+        private String status;
+        private String sourceId;
+
+        private RestoreTransaction() {}
+
+        private RestoreTransaction(
+                String livePath,
+                String backupPath,
+                String stagePath,
+                String status,
+                String sourceId) {
+            this.livePath = livePath;
+            this.backupPath = backupPath;
+            this.stagePath = stagePath;
+            this.status = status;
+            this.sourceId = sourceId;
+        }
+
         private RestoreTransaction withStatus(String nextStatus) {
             return new RestoreTransaction(livePath, backupPath, stagePath, nextStatus, sourceId);
         }
@@ -331,7 +385,8 @@ public final class WorldRestorer {
     private static void validateTree(Path root) throws IOException {
         PathSafety.rejectSymlink(root);
         try (var stream = Files.walk(root)) {
-            for (Path path : stream.toList()) PathSafety.rejectSymlink(path);
+            var paths = stream.iterator();
+            while (paths.hasNext()) PathSafety.rejectSymlink(paths.next());
         }
     }
 }

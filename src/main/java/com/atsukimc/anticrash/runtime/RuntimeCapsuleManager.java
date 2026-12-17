@@ -72,7 +72,7 @@ public final class RuntimeCapsuleManager {
         // implementation timing-dependent.  Restore/legacy migration may opt into repair, but
         // the checkpoint capture path never does.
         normalizeNextTickOrder(server, capsule, false);
-        populateFingerprints(capsule, null);
+        populateFingerprints(capsule);
         validate(capsule);
         return capsule;
     }
@@ -80,7 +80,7 @@ public final class RuntimeCapsuleManager {
     /** Captures only observable Minecraft state for a post-restore comparison. */
     public RuntimeCapsule captureCurrentForEquivalence(MinecraftServer server) {
         RuntimeCapsule capsule = captureObservableState(server, null, false, null);
-        populateFingerprints(capsule, null);
+        populateFingerprints(capsule);
         return capsule;
     }
 
@@ -146,17 +146,7 @@ public final class RuntimeCapsuleManager {
             recordPhase(timing, "runtime.chunk_domain", phaseStart);
             capsule.chunks.add(chunks);
             phaseStart = System.nanoTime();
-            RuntimeCapsule.WorldRuntime worldRuntime = new RuntimeCapsule.WorldRuntime();
-            worldRuntime.dimension = chunks.dimension;
-
-            worldRuntime.gameTime = world.getGameTime();
-
-            //? if <=1.21.11 {
-            /*worldRuntime.timeOfDay = world.getDayTime();
-            *///?} else {
-            worldRuntime.timeOfDay = world.getDefaultClockTime();
-            //?}
-
+            RuntimeCapsule.WorldRuntime worldRuntime = WorldStateIntegrity.capture(world);
             WorldAccessorMixin accessor = (WorldAccessorMixin) world;
             worldRuntime.nextTickOrder = accessor.anticrash$getNextTickOrder();
             worldRuntime.lcgBlockSeed = accessor.anticrash$getLcgBlockSeed();
@@ -367,56 +357,13 @@ public final class RuntimeCapsuleManager {
         return result;
     }
 
-    private static void populateFingerprints(
-            RuntimeCapsule capsule, List<FakePlayerSnapshot> fakePlayers) {
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.CHUNK_DOMAIN,
-                RuntimeFingerprint.hashLines(RuntimeFingerprint.chunkDomainLines(capsule.chunks)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.BLOCK_EVENTS,
-                RuntimeFingerprint.hashLines(
-                        RuntimeFingerprint.blockEventLines(capsule.blockEvents)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.SCHEDULED_TICKS,
-                RuntimeFingerprint.hashLines(
-                        RuntimeFingerprint.scheduledTickLines(capsule.scheduledTicks)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.MOVING_PISTONS,
-                RuntimeFingerprint.hashLines(
-                        RuntimeFingerprint.movingPistonLines(capsule.movingPistonTickOrder)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.BLOCK_ENTITY_TICKERS,
-                RuntimeFingerprint.hashLines(
-                        RuntimeFingerprint.tickerLines(capsule.blockEntityTickerOrder)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.ENTITIES,
-                RuntimeFingerprint.hashLines(RuntimeFingerprint.entityLines(capsule.entityOrder)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.REDSTONE_RUNTIME,
-                RuntimeFingerprint.hashLines(
-                        RuntimeFingerprint.burnoutLines(capsule.redstoneTorchBurnout)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.TICKET_LEDGER,
-                RuntimeFingerprint.hashLines(RuntimeFingerprint.ticketLines(capsule.ticketLedger)));
-
-        //? if <=1.21.11 {
-        /*capsule.expectedFingerprints.put(
-                EquivalenceCategory.WORLD_RUNTIME,
-                RuntimeFingerprint.hashLines(RuntimeFingerprint.worldLines(capsule.worlds)));
-        *///?} else {
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.WORLD_RUNTIME,
-                RuntimeFingerprint.hashLines(RuntimeFingerprint.worldLines(capsule)));
-        //?}
-
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.WORLD_RNG,
-                RuntimeFingerprint.hashLines(RuntimeFingerprint.worldRngLines()));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.CARPET,
-                RuntimeFingerprint.hashLines(
-                        RuntimeFingerprint.carpetLines(capsule.carpetTickSpeed)));
-        if (fakePlayers != null) populateFakePlayerFingerprint(capsule, fakePlayers);
+    static void populateFingerprints(RuntimeCapsule capsule) {
+        for (String category : RuntimeFingerprint.CAPSULE_CATEGORIES) {
+            capsule.expectedFingerprints.put(
+                    category,
+                    RuntimeFingerprint.hashLines(
+                            RuntimeFingerprint.capsuleLines(capsule, category)));
+        }
     }
 
     private void normalizeNextTickOrder(
@@ -1332,21 +1279,12 @@ public final class RuntimeCapsuleManager {
                                     + " not restored"));
         }
 
-        //? if <=1.21.11 {
-        /*addComparison(
-                report,
-                EquivalenceCategory.WORLD_RUNTIME,
-                RuntimeFingerprint.worldLines(expected.worlds),
-                RuntimeFingerprint.worldLines(actual.worlds),
-                true);
-        *///?} else {
         addComparison(
                 report,
                 EquivalenceCategory.WORLD_RUNTIME,
                 RuntimeFingerprint.worldLines(expected),
-                RuntimeFingerprint.worldLines(actual),
+                RuntimeFingerprint.worldLines(actual, expected),
                 true);
-        //?}
 
         //? if <=1.18.2 {
         /*report.add(
@@ -1897,6 +1835,7 @@ public final class RuntimeCapsuleManager {
                     || world.dimension == null
                     || world.dimension.isBlank()
                     || world.dimension.length() > 512
+                    || !world.validExitPortal()
                     || world.loadedChunkCount < 0
                     || world.entityTickingChunkCount < 0
                     || !worldDimensions.add(world.dimension)) {

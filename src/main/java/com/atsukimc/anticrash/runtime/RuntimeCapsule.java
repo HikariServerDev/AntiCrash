@@ -8,6 +8,9 @@ import java.util.List;
 import java.util.Map;
 
 public final class RuntimeCapsule {
+    /** Publication, pre-world inspection and in-game recovery share one read limit. */
+    public static final long MAX_JSON_BYTES = 64L * 1024L * 1024L;
+
     public static final int MIN_SUPPORTED_FORMAT_VERSION = 1;
 
     //? if <=1.21.11 {
@@ -183,10 +186,31 @@ public final class RuntimeCapsule {
         return version >= MIN_SUPPORTED_FORMAT_VERSION && version <= CURRENT_FORMAT_VERSION;
     }
 
+    public boolean hasEndExitObservation() {
+        return worlds.stream().anyMatch(world -> world != null && world.endExitPortal != null);
+    }
+
     public static final class WorldRuntime {
         public String dimension;
         public long gameTime;
         public long timeOfDay;
+
+        /** Null on older checkpoints or without an End fight, empty before a portal exists, else X/Y/Z. */
+        public int[] endExitPortal;
+
+        public boolean validExitPortal() {
+            if (endExitPortal == null) return true;
+            if (endExitPortal.length != 0 && endExitPortal.length != 3) return false;
+            //? if <=1.21.11 {
+            /*return "minecraft:the_end".equals(dimension);
+            *///?} else {
+            var id =
+                    dimension == null
+                            ? null
+                            : com.atsukimc.anticrash.util.VersionIds.tryParse(dimension);
+            return id != null && id.toString().equals(dimension);
+            //?}
+        }
 
         /** The next value returned by Level#nextSubTickCount, not the last emitted value. */
         public long nextTickOrder;
