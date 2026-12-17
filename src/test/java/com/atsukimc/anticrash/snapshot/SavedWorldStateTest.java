@@ -255,6 +255,24 @@ class SavedWorldStateTest {
     }
 
     @Test
+    void customFightUsesItsOwnDimensionAndCannotLeaveTheWorld() throws Exception {
+        var other = new RuntimeCapsule.WorldRuntime();
+        other.dimension = "test:outer/islands";
+        other.endExitPortal = new int[] {143, 99, -570};
+        capsule.worlds.add(other);
+        var data = new CompoundTag();
+        data.putIntArray("exit_portal_location", other.endExitPortal);
+        write("dimensions/test/outer/islands/data/minecraft/ender_dragon_fight.dat", "data", data);
+        SavedWorldState.verify(root, capsule);
+        assertTrue(other.validExitPortal());
+        other.endExitPortal[0]--;
+        assertThrows(
+                WorldStateIntegrity.Mismatch.class, () -> SavedWorldState.verify(root, capsule));
+        other.dimension = "test:../escape";
+        assertThrows(IOException.class, () -> SavedWorldState.verify(root, capsule));
+    }
+
+    @Test
     void readsTheNativeClockMapAndDragonFightStore() throws Exception {
         var registry = new MappedRegistry<WorldClock>(Registries.WORLD_CLOCK, Lifecycle.stable());
         var day =

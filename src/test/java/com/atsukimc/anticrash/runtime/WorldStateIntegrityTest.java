@@ -44,7 +44,11 @@ class WorldStateIntegrityTest {
     void malformedOrMisplacedExitDataDoesNotRepresentAValidPortal() {
         assertFalse(end(1, 1, 1, 2).validExitPortal());
         var misplaced = end(1, 1, -1, 72, 1);
-        misplaced.dimension = "minecraft:overworld";
+        //? if <=1.21.11 {
+        /*misplaced.dimension = "minecraft:overworld";
+        *///?} else {
+        misplaced.dimension = "invalid id";
+        //?}
         assertFalse(misplaced.validExitPortal());
         misplaced.endExitPortal = null;
         assertTrue(misplaced.validExitPortal());

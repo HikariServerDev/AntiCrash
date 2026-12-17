@@ -9,6 +9,7 @@ import com.atsukimc.anticrash.util.AtomicFiles;
 import com.atsukimc.anticrash.runtime.ClockSnapshot;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.world.clock.ClockState;
+import net.minecraft.world.level.dimension.end.EnderDragonFight;
 //?}
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
@@ -101,15 +102,16 @@ public final class SavedWorldState {
                 //? if <=1.21.11 {
                 /*CompoundTag fight = compound(data, "DragonFight");
                 *///?} else {
+                Path directory = WorldLocator.dimensionRoot(root, world.dimension).resolve("data");
+                Path file = EnderDragonFight.TYPE.id().withSuffix(".dat").resolveAgainst(directory);
                 CompoundTag fight =
-                        readData(
-                                root,
-                                "dimensions/minecraft/the_end/data/minecraft/ender_dragon_fight.dat",
-                                "data");
+                        readData(root, root.relativize(file).toString().replace('\\', '/'), "data");
                 //?}
                 try {
                     WorldStateIntegrity.verifyExit(
-                            world.endExitPortal, WorldStateIntegrity.readExit(fight));
+                            world.dimension,
+                            world.endExitPortal,
+                            WorldStateIntegrity.readExit(fight));
                 } catch (IllegalArgumentException malformed) {
                     throw new IOException("Invalid saved End exit portal", malformed);
                 }

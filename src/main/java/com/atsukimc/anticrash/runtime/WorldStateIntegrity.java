@@ -38,7 +38,12 @@ public final class WorldStateIntegrity {
         *///?} else {
         state.timeOfDay = world.getDefaultClockTime();
         //?}
-        if ("minecraft:the_end".equals(state.dimension)) state.endExitPortal = captureExit(world);
+        //? if <=1.21.11 {
+        /*if ("minecraft:the_end".equals(state.dimension)) state.endExitPortal = captureExit(world);
+        *///?} else {
+        // 26.x associates a fight with any dimension whose type requests one.
+        state.endExitPortal = captureExit(world);
+        //?}
         return state;
     }
 
@@ -124,7 +129,7 @@ public final class WorldStateIntegrity {
         verifyTime(expected.dimension + " game time", expected.gameTime, actual.gameTime);
         verifyTime(expected.dimension + " day time", expected.timeOfDay, actual.timeOfDay);
         if (expected.endExitPortal != null)
-            verifyExit(expected.endExitPortal, actual.endExitPortal);
+            verifyExit(expected.dimension, expected.endExitPortal, actual.endExitPortal);
     }
 
     public static void verifyTime(String name, long expected, long actual) throws Mismatch {
@@ -132,10 +137,11 @@ public final class WorldStateIntegrity {
             throw new Mismatch(name + " expected " + expected + ", found " + actual);
     }
 
-    public static void verifyExit(int[] expected, int[] actual) throws Mismatch {
+    public static void verifyExit(String dimension, int[] expected, int[] actual) throws Mismatch {
         if (!Arrays.equals(expected, actual)) {
             throw new Mismatch(
-                    "End exit portal expected "
+                    dimension
+                            + " End exit portal expected "
                             + Arrays.toString(expected)
                             + ", found "
                             + Arrays.toString(actual));

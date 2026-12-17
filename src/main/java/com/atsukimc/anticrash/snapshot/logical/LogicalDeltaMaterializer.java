@@ -7,19 +7,16 @@ import com.atsukimc.anticrash.snapshot.FileFacts;
 import com.atsukimc.anticrash.snapshot.JavaIncrementalBackend;
 import com.atsukimc.anticrash.snapshot.SnapshotFile;
 import com.atsukimc.anticrash.snapshot.SnapshotResult;
+import com.atsukimc.anticrash.snapshot.WorldLocator;
 import com.atsukimc.anticrash.util.AtomicFiles;
 import com.atsukimc.anticrash.util.Hashing;
-import com.atsukimc.anticrash.util.PathSafety;
 import com.atsukimc.anticrash.util.VersionChunkPos;
-import com.atsukimc.anticrash.util.VersionIds;
 
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtIo;
-import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.storage.RegionFile;
-import net.minecraft.world.level.dimension.DimensionType;
 
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -150,7 +147,7 @@ public final class LogicalDeltaMaterializer {
             throws IOException {
         ChunkPos chunk = VersionChunkPos.unpack(packed);
 
-        Path dimensionRoot = dimensionRoot(world, dimension);
+        Path dimensionRoot = WorldLocator.dimensionRoot(world, dimension);
         Path directory = dimensionRoot.resolve(directoryName);
         Files.createDirectories(directory);
 
@@ -198,7 +195,7 @@ public final class LogicalDeltaMaterializer {
             Path world, String dimension, long packed, String directoryName) throws IOException {
         ChunkPos chunk = VersionChunkPos.unpack(packed);
 
-        Path directory = dimensionRoot(world, dimension).resolve(directoryName);
+        Path directory = WorldLocator.dimensionRoot(world, dimension).resolve(directoryName);
         Path file =
                 directory.resolve(
                         "r."
@@ -246,7 +243,7 @@ public final class LogicalDeltaMaterializer {
             throws IOException {
         ChunkPos chunk = VersionChunkPos.unpack(packed);
 
-        Path directory = dimensionRoot(world, dimension).resolve("entities");
+        Path directory = WorldLocator.dimensionRoot(world, dimension).resolve("entities");
         Path file =
                 directory.resolve(
                         "r."
@@ -324,33 +321,6 @@ public final class LogicalDeltaMaterializer {
         } catch (RuntimeException ignored) {
             return false;
         }
-    }
-
-    private static Path dimensionRoot(Path world, String dimension) throws IOException {
-        var id = dimension == null ? null : VersionIds.tryParse(dimension);
-        if (id == null
-                || !id.toString().equals(dimension)
-                || id.getNamespace().equals(".")
-                || id.getNamespace().contains("..")
-                || id.getPath().contains("..")) {
-            throw new IOException("Unsafe dimension id in logical delta: " + dimension);
-        }
-        for (String part : id.getPath().split("/", -1)) {
-            if (part.isEmpty() || part.equals(".")) {
-                throw new IOException("Unsafe dimension path in logical delta: " + dimension);
-            }
-        }
-
-        // Vanilla moved the three built-in dimensions under dimensions/minecraft in 26.1.
-        // Resolve the same key as the live storage, including custom dimension paths.
-        //? if <=1.19.2 {
-        /*var registry = net.minecraft.core.Registry.DIMENSION_REGISTRY;
-        *///?} else {
-        var registry = net.minecraft.core.registries.Registries.DIMENSION;
-        //?}
-        Path root = DimensionType.getStorageFolder(ResourceKey.create(registry, id), world);
-        if (!root.equals(world)) PathSafety.requireChild(world, root);
-        return root;
     }
 
     private static void copyOnWrite(Path file) throws IOException {

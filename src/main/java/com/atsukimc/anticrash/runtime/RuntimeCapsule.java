@@ -199,9 +199,17 @@ public final class RuntimeCapsule {
         public int[] endExitPortal;
 
         public boolean validExitPortal() {
-            return endExitPortal == null
-                    || ("minecraft:the_end".equals(dimension)
-                            && (endExitPortal.length == 0 || endExitPortal.length == 3));
+            if (endExitPortal == null) return true;
+            if (endExitPortal.length != 0 && endExitPortal.length != 3) return false;
+            //? if <=1.21.11 {
+            /*return "minecraft:the_end".equals(dimension);
+            *///?} else {
+            var id =
+                    dimension == null
+                            ? null
+                            : com.atsukimc.anticrash.util.VersionIds.tryParse(dimension);
+            return id != null && id.toString().equals(dimension);
+            //?}
         }
 
         /** The next value returned by Level#nextSubTickCount, not the last emitted value. */

@@ -1,6 +1,10 @@
 package com.atsukimc.anticrash.snapshot;
 
 import com.atsukimc.anticrash.util.AtomicFiles;
+import com.atsukimc.anticrash.util.PathSafety;
+import com.atsukimc.anticrash.util.VersionIds;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.dimension.DimensionType;
 
 import java.io.IOException;
 import java.io.StringReader;
@@ -11,6 +15,33 @@ import java.util.Properties;
 
 public final class WorldLocator {
     private WorldLocator() {}
+
+    public static Path dimensionRoot(Path world, String dimension) throws IOException {
+        var id = dimension == null ? null : VersionIds.tryParse(dimension);
+        if (id == null
+                || !id.toString().equals(dimension)
+                || id.getNamespace().equals(".")
+                || id.getNamespace().contains("..")
+                || id.getPath().contains("..")) {
+            throw new IOException("Unsafe dimension id: " + dimension);
+        }
+        for (String part : id.getPath().split("/", -1)) {
+            if (part.isEmpty() || part.equals(".")) {
+                throw new IOException("Unsafe dimension path: " + dimension);
+            }
+        }
+
+        // Vanilla moved the three built-in dimensions under dimensions/minecraft in 26.1.
+        // Resolve the same key as the live storage, including custom dimension paths.
+        //? if <=1.19.2 {
+        /*var registry = net.minecraft.core.Registry.DIMENSION_REGISTRY;
+        *///?} else {
+        var registry = net.minecraft.core.registries.Registries.DIMENSION;
+        //?}
+        Path root = DimensionType.getStorageFolder(ResourceKey.create(registry, id), world);
+        if (!root.equals(world)) PathSafety.requireChild(world, root);
+        return root;
+    }
 
     public static Path resolve(Path gameDir) throws IOException {
         String levelName = "world";
