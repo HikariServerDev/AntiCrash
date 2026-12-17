@@ -7,19 +7,22 @@ import com.atsukimc.anticrash.snapshot.FileFacts;
 import com.atsukimc.anticrash.snapshot.JavaIncrementalBackend;
 import com.atsukimc.anticrash.snapshot.SnapshotFile;
 import com.atsukimc.anticrash.snapshot.SnapshotResult;
+import com.atsukimc.anticrash.util.AtomicFiles;
 import com.atsukimc.anticrash.util.Hashing;
+import com.atsukimc.anticrash.util.PathSafety;
 import com.atsukimc.anticrash.util.VersionChunkPos;
 import com.atsukimc.anticrash.util.VersionIds;
 
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtIo;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.storage.RegionFile;
+import net.minecraft.world.level.dimension.DimensionType;
 
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -324,18 +327,30 @@ public final class LogicalDeltaMaterializer {
     }
 
     private static Path dimensionRoot(Path world, String dimension) throws IOException {
-        if ("minecraft:overworld".equals(dimension)) return world;
-        if ("minecraft:the_nether".equals(dimension)) return world.resolve("DIM-1");
-        if ("minecraft:the_end".equals(dimension)) return world.resolve("DIM1");
-        var identifier = VersionIds.tryParse(dimension);
-        if (identifier == null
-                || identifier.getNamespace().contains("..")
-                || identifier.getPath().contains("..")) {
+        var id = dimension == null ? null : VersionIds.tryParse(dimension);
+        if (id == null
+                || !id.toString().equals(dimension)
+                || id.getNamespace().equals(".")
+                || id.getNamespace().contains("..")
+                || id.getPath().contains("..")) {
             throw new IOException("Unsafe dimension id in logical delta: " + dimension);
         }
-        return world.resolve("dimensions")
-                .resolve(identifier.getNamespace())
-                .resolve(identifier.getPath());
+        for (String part : id.getPath().split("/", -1)) {
+            if (part.isEmpty() || part.equals(".")) {
+                throw new IOException("Unsafe dimension path in logical delta: " + dimension);
+            }
+        }
+
+        // Vanilla moved the three built-in dimensions under dimensions/minecraft in 26.1.
+        // Resolve the same key as the live storage, including custom dimension paths.
+        //? if <=1.19.2 {
+        /*var registry = net.minecraft.core.Registry.DIMENSION_REGISTRY;
+        *///?} else {
+        var registry = net.minecraft.core.registries.Registries.DIMENSION;
+        //?}
+        Path root = DimensionType.getStorageFolder(ResourceKey.create(registry, id), world);
+        if (!root.equals(world)) PathSafety.requireChild(world, root);
+        return root;
     }
 
     private static void copyOnWrite(Path file) throws IOException {
@@ -343,17 +358,16 @@ public final class LogicalDeltaMaterializer {
         if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Unsafe logical delta target: " + file);
         }
-        Path temporary = file.resolveSibling(file.getFileName() + ".anticrash-cow");
-        Files.deleteIfExists(temporary);
-        Files.copy(file, temporary, StandardCopyOption.COPY_ATTRIBUTES);
+        Path temporary = Files.createTempFile(file.getParent(), ".anticrash-cow-", ".tmp");
         try {
-            Files.move(
-                    temporary,
+            Files.copy(
                     file,
+                    temporary,
                     StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException unsupported) {
-            Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+                    StandardCopyOption.COPY_ATTRIBUTES);
+            AtomicFiles.moveAtomically(temporary, file);
+        } finally {
+            Files.deleteIfExists(temporary);
         }
     }
 
