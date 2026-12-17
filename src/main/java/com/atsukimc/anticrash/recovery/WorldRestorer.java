@@ -4,6 +4,7 @@ import com.atsukimc.anticrash.config.AntiCrashConfig;
 import com.atsukimc.anticrash.logging.AntiCrashLogger;
 import com.atsukimc.anticrash.snapshot.CheckpointManifest;
 import com.atsukimc.anticrash.snapshot.CheckpointStore;
+import com.atsukimc.anticrash.snapshot.SavedWorldState;
 import com.atsukimc.anticrash.snapshot.SnapshotFile;
 import com.atsukimc.anticrash.snapshot.SnapshotFilters;
 import com.atsukimc.anticrash.snapshot.SnapshotManager;
@@ -126,6 +127,7 @@ public final class WorldRestorer {
             copyExcludedLiveFiles(liveWorld, stage.resolve("world"));
             VanillaFileSnapshot.restore(checkpoint, stage.resolve("world"), config, manifest);
             validateTree(stage.resolve("world"));
+            SavedWorldState.verifyStaged(checkpoint, stage.resolve("world"), manifest);
             commitStagedWorld(
                     stage, stage.resolve("world"), liveWorld, checkpoint.getFileName().toString());
             logger.importantKey("restore.world_files", checkpoint.getFileName());

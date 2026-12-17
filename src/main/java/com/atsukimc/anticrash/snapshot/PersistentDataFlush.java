@@ -20,6 +20,17 @@ import java.util.concurrent.CompletableFuture;
 public final class PersistentDataFlush {
     private PersistentDataFlush() {}
 
+    /** Include unchanged clocks and dragon-fight state on the first cut and after a failed write. */
+    public static void prepare(MinecraftServer server) {
+        //? if >=26.1 {
+        server.clockManager().setDirty();
+        for (var world : server.getAllLevels()) {
+            var fight = world.getDragonFight();
+            if (fight != null) fight.setDirty();
+        }
+        //?}
+    }
+
     //? if <=1.21.1 {
     /*/^* These versions complete SavedData writes synchronously in the Vanilla save. ^/
     public static void await(MinecraftServer server) {}

@@ -10,6 +10,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -237,19 +238,33 @@ public final class RuntimeFingerprint {
         return lines;
     }
 
-    //? if >=26.1 {
+    /** Capture, stored integrity checks and verbose diagnostics must hash the same fields. */
     public static List<String> worldLines(RuntimeCapsule capsule) {
-        List<String> lines = worldLines(capsule.worlds);
-
-        if (capsule.clockStates == null) lines.add("clock=MISSING");
-        else for (ClockSnapshot clock : capsule.clockStates) lines.add(clock.canonical());
-
-        lines.sort(String::compareTo);
-
-        return lines;
+        return worldLines(capsule, capsule);
     }
 
-    //?}
+    /** Only compare the exit portal when the checkpoint actually observed one or its absence. */
+    public static List<String> worldLines(RuntimeCapsule capsule, RuntimeCapsule checkpoint) {
+        List<String> lines = worldLines(capsule.worlds);
+        if (checkpoint.hasEndExitObservation()) {
+            for (var world : capsule.worlds) {
+                if (world != null && world.endExitPortal != null) {
+                    lines.add(
+                            world.dimension
+                                    + "|exitPortal="
+                                    + Arrays.toString(world.endExitPortal));
+                }
+            }
+        }
+        //? if >=26.1 {
+        if (checkpoint.formatVersion >= 8) {
+            if (capsule.clockStates == null) lines.add("clock=MISSING");
+            else for (ClockSnapshot clock : capsule.clockStates) lines.add(clock.canonical());
+        }
+        //?}
+        lines.sort(String::compareTo);
+        return lines;
+    }
 
     /**
      * Records the capability boundary for Level.random. Minecraft 1.18.2 exposes this as a

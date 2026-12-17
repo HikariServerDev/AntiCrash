@@ -8,6 +8,7 @@ import net.minecraft.world.clock.ClockState;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 
 /**
@@ -50,6 +51,28 @@ public record ClockSnapshot(
                                         state)));
         result.sort(Comparator.comparing(ClockSnapshot::id));
         return result;
+    }
+
+    public static void verify(List<ClockSnapshot> expected, List<ClockSnapshot> actual)
+            throws WorldStateIntegrity.Mismatch {
+        if (expected == null || actual == null || expected.size() != actual.size()) {
+            throw new WorldStateIntegrity.Mismatch("Missing or unexpected world clocks");
+        }
+        var byId = new HashMap<String, ClockSnapshot>();
+        for (ClockSnapshot clock : actual) {
+            if (byId.put(clock.id, clock) != null)
+                throw new WorldStateIntegrity.Mismatch("Duplicate world clock " + clock.id);
+        }
+        for (ClockSnapshot clock : expected) {
+            ClockSnapshot found = byId.remove(clock.id);
+            if (!clock.equals(found)) {
+                throw new WorldStateIntegrity.Mismatch(
+                        "World clock expected "
+                                + clock.canonical()
+                                + ", found "
+                                + (found == null ? "missing" : found.canonical()));
+            }
+        }
     }
 
     public String canonical() {

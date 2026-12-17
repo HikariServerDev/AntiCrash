@@ -6,6 +6,7 @@ import com.atsukimc.anticrash.runtime.EquivalenceCategory;
 import com.atsukimc.anticrash.runtime.RuntimeCapsule;
 import com.atsukimc.anticrash.runtime.RuntimeCapsuleManager;
 import com.atsukimc.anticrash.runtime.RuntimeFingerprint;
+import com.atsukimc.anticrash.runtime.WorldStateIntegrity;
 import com.atsukimc.anticrash.snapshot.CheckpointManifest;
 
 import java.io.IOException;
@@ -56,8 +57,13 @@ public final class RecoveryPayloadValidator {
         }
         Set<String> manifestDimensions = new HashSet<>(manifest.dimensions);
         Set<String> capsuleDimensions = new HashSet<>();
-        for (RuntimeCapsule.WorldRuntime world : capsule.worlds)
+        for (RuntimeCapsule.WorldRuntime world : capsule.worlds) {
             capsuleDimensions.add(world.dimension);
+            if (capsule.formatVersion >= 6 && "minecraft:overworld".equals(world.dimension)) {
+                WorldStateIntegrity.verifyTime(
+                        "Manifest game time", manifest.worldGameTime, world.gameTime);
+            }
+        }
         if (manifestDimensions.size() != manifest.dimensions.size()
                 || !manifestDimensions.equals(capsuleDimensions)) {
             throw new IOException(

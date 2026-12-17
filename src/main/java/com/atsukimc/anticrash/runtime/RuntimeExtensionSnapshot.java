@@ -606,7 +606,7 @@ public final class RuntimeExtensionSnapshot {
             case EquivalenceCategory.REDSTONE_RUNTIME:
                 return RuntimeFingerprint.burnoutLines(capsule.redstoneTorchBurnout);
             case EquivalenceCategory.WORLD_RUNTIME:
-                return RuntimeFingerprint.worldLines(capsule.worlds);
+                return RuntimeFingerprint.worldLines(capsule);
             case CHUNK:
                 {
                     if (capsule.inhabitedTimes == null) return null;

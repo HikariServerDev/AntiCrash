@@ -41,6 +41,20 @@ class RecoveryPayloadValidatorTest {
     }
 
     @Test
+    void gameTimeIsCrossCheckedEvenWhenEverythingElseMatches() throws IOException {
+        RuntimeCapsule capsule = v6Capsule();
+        RuntimeCapsuleManager.populateFakePlayerFingerprint(capsule, List.of());
+        capsule.worlds.get(0).gameTime = 123456789012L;
+        CheckpointManifest manifest = v6Manifest(capsule, List.of());
+        manifest.worldGameTime = capsule.worlds.get(0).gameTime;
+        RecoveryPayloadValidator.validate(manifest, capsule, List.of(), List.of());
+        manifest.worldGameTime++;
+        assertThrows(
+                com.atsukimc.anticrash.runtime.WorldStateIntegrity.Mismatch.class,
+                () -> RecoveryPayloadValidator.validate(manifest, capsule, List.of(), List.of()));
+    }
+
+    @Test
     void rejectsDuplicateChunkPositionsBeforeRecoveryMutation() {
         RuntimeCapsule capsule = capsule();
         capsule.chunks.get(0).loadedChunks.add(capsule.chunks.get(0).loadedChunks.get(0));

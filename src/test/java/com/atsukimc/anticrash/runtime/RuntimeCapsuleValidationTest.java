@@ -1,6 +1,7 @@
 package com.atsukimc.anticrash.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -94,6 +95,28 @@ class RuntimeCapsuleValidationTest {
         assertThrows(IllegalStateException.class, () -> RuntimeCapsuleManager.validate(capsule));
     }
 
+    //? if >=26.1 {
+    @Test
+    void savedClockEvidenceAndIntegrityVerifierUseTheSameFields() {
+        var capsule = validCapsule();
+        capsule.clockStates =
+                List.of(new ClockSnapshot("minecraft:overworld", 43321, 0.125f, 0.5f, true));
+        RuntimeCapsuleManager.populateFingerprints(capsule);
+        var check = RecoveryEquivalenceReport.checkpointIntegrity(capsule);
+        assertEquals(EquivalenceStatus.MATCH, check.status, check.differences.toString());
+        assertEquals(
+                RuntimeFingerprint.worldLines(capsule),
+                RuntimeExtensionSnapshot.diagnosticLines(
+                        capsule, EquivalenceCategory.WORLD_RUNTIME));
+        capsule.clockStates =
+                List.of(new ClockSnapshot("minecraft:overworld", 43321, 0.25f, 0.5f, true));
+        assertEquals(
+                EquivalenceStatus.MISMATCH,
+                RecoveryEquivalenceReport.checkpointIntegrity(capsule).status);
+    }
+
+    //?}
+
     private static RuntimeCapsule validCapsule() {
         RuntimeCapsule capsule = new RuntimeCapsule();
 
@@ -113,48 +136,8 @@ class RuntimeCapsuleValidationTest {
         world.dimension = chunks.dimension;
         capsule.worlds.add(world);
 
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.CHUNK_DOMAIN,
-                RuntimeFingerprint.hashLines(RuntimeFingerprint.chunkDomainLines(capsule.chunks)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.BLOCK_EVENTS,
-                RuntimeFingerprint.hashLines(
-                        RuntimeFingerprint.blockEventLines(capsule.blockEvents)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.SCHEDULED_TICKS,
-                RuntimeFingerprint.hashLines(
-                        RuntimeFingerprint.scheduledTickLines(capsule.scheduledTicks)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.MOVING_PISTONS,
-                RuntimeFingerprint.hashLines(
-                        RuntimeFingerprint.movingPistonLines(capsule.movingPistonTickOrder)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.BLOCK_ENTITY_TICKERS,
-                RuntimeFingerprint.hashLines(
-                        RuntimeFingerprint.tickerLines(capsule.blockEntityTickerOrder)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.ENTITIES,
-                RuntimeFingerprint.hashLines(RuntimeFingerprint.entityLines(capsule.entityOrder)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.REDSTONE_RUNTIME,
-                RuntimeFingerprint.hashLines(
-                        RuntimeFingerprint.burnoutLines(capsule.redstoneTorchBurnout)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.WORLD_RUNTIME,
-                RuntimeFingerprint.hashLines(RuntimeFingerprint.worldLines(capsule.worlds)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.WORLD_RNG,
-                RuntimeFingerprint.hashLines(RuntimeFingerprint.worldRngLines()));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.CARPET,
-                RuntimeFingerprint.hashLines(
-                        RuntimeFingerprint.carpetLines(capsule.carpetTickSpeed)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.TICKET_LEDGER,
-                RuntimeFingerprint.hashLines(RuntimeFingerprint.ticketLines(capsule.ticketLedger)));
-        capsule.expectedFingerprints.put(
-                EquivalenceCategory.FAKEPLAYERS,
-                RuntimeFingerprint.hashLines(RuntimeFingerprint.fakePlayerLines(List.of())));
+        RuntimeCapsuleManager.populateFingerprints(capsule);
+        RuntimeCapsuleManager.populateFakePlayerFingerprint(capsule, List.of());
         return capsule;
     }
 }

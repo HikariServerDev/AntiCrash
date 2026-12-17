@@ -243,7 +243,7 @@ public final class RecoveryEquivalenceReport {
                                                 capsule.redstoneTorchBurnout));
                         case EquivalenceCategory.WORLD_RUNTIME ->
                                 RuntimeFingerprint.hashLines(
-                                        RuntimeFingerprint.worldLines(capsule.worlds));
+                                        RuntimeFingerprint.worldLines(capsule));
                         case EquivalenceCategory.WORLD_RNG ->
                                 RuntimeFingerprint.hashLines(RuntimeFingerprint.worldRngLines());
                         case EquivalenceCategory.CARPET ->
