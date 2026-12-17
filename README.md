@@ -53,7 +53,21 @@ The full catalog below lists every configuration key, its default, and its purpo
 | `ASK` | Prompts for `Y` or `N` in the server console before the world loads. On timeout, it selects `Y` after an unexpected shutdown and `N` after a clean shutdown. |
 | `MANUAL` | Waits for an explicit recovery decision after an unexpected shutdown. |
 
-Use `/ac status` to view progress, `/ac start` to resume game time, `/ac checkpoint now` to create a checkpoint, and `/ac recovery verify` to check recovery readiness. By default, `/ac start` requires permission level 0; other commands require level 4.
+With the default `LOGICAL_DELTA` engine, an administrator must run `/ac checkpoint base` when there is no usable parent checkpoint. After that, checkpoints run automatically. Use `/ac checkpoint now` for an extra save.
+
+| Recovery command | Purpose |
+| --- | --- |
+| `/ac status` | Check chunk preparation and reasons why game time is still paused. |
+| `/ac recovery verify` | Check recorded world time and End exit portal coordinates in `OPTIMIZED`, or view category results in `STRICT`. |
+| `/ac start` | Resume game time after preparation and validation. |
+
+By default, `/ac start` requires permission level 0 and other commands require level 4.
+
+### Upgrading to 1.2.1
+
+New checkpoints use manifest v5. **AntiCrash 1.2.0 and earlier cannot restore v5 checkpoints.** Version 1.2.1 also reads earlier formats. If a checkpoint lacks an End exit portal observation, `OPTIMIZED` reports `UNRECORDED`.
+
+On Minecraft 26.x, AntiCrash also checks each world clock's ticks, fractional progress, rate and pause state. The default settings use `PORTABLE_GENERATION` to include clock data, which can increase disk I/O. Player data, statistics and advancement files are restored only for the stores enabled under `[player_snapshot.vanilla_files]`.
 
 ### Supervisor
 
