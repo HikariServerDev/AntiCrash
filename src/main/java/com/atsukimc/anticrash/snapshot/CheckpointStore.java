@@ -1111,7 +1111,8 @@ public final class CheckpointStore {
                     || snapshot.path == null
                     || snapshot.sha256 == null
                     || snapshot.size < 0
-                    || SnapshotFilters.excluded(snapshot.path)) {
+                    || (SnapshotFilters.excluded(snapshot.path)
+                            && !SnapshotFilters.legacyPlayerFile(manifest, snapshot.path))) {
                 throw new IOException("Invalid world file metadata in manifest");
             }
             String relative = snapshot.path.replace('\\', '/');

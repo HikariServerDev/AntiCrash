@@ -97,6 +97,7 @@ public final class WorldRestorer {
             Set<String> expected = new HashSet<>();
             for (SnapshotFile snapshotFile : manifest.worldFiles) {
                 String relative = snapshotFile.path.replace('\\', '/');
+                if (SnapshotFilters.legacyPlayerFile(manifest, relative)) continue;
                 if (!expected.add(relative) || SnapshotFilters.excluded(relative))
                     throw new IOException("Invalid world file in manifest: " + relative);
                 Path source =
@@ -120,7 +121,7 @@ public final class WorldRestorer {
                 }
             }
             copyExcludedLiveFiles(liveWorld, stage.resolve("world"));
-            VanillaFileSnapshot.restore(checkpoint, stage.resolve("world"), config);
+            VanillaFileSnapshot.restore(checkpoint, stage.resolve("world"), config, manifest);
             validateTree(stage.resolve("world"));
             commitStagedWorld(
                     stage, stage.resolve("world"), liveWorld, checkpoint.getFileName().toString());
@@ -164,8 +165,7 @@ public final class WorldRestorer {
      */
     private static void copyExcludedLiveFiles(Path live, Path staged) throws IOException {
         if (!Files.exists(live, LinkOption.NOFOLLOW_LINKS)) return;
-        String[] names = {"playerdata", "stats", "advancements", "session.lock"};
-        for (String name : names) {
+        for (String name : SnapshotFilters.LIVE_ROOTS) {
             Path source = live.resolve(name);
             if (!Files.exists(source, LinkOption.NOFOLLOW_LINKS)) continue;
             PathSafety.rejectSymlink(source);
