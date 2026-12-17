@@ -1,7 +1,6 @@
 package com.atsukimc.anticrash.snapshot;
 
 import java.util.List;
-import java.util.regex.Pattern;
 
 public final class SnapshotFilters {
     private SnapshotFilters() {}
@@ -16,7 +15,6 @@ public final class SnapshotFilters {
             NESTED_PLAYERS
                     ? List.of("playerdata", "stats", "advancements", "session.lock", "players")
                     : List.of("playerdata", "stats", "advancements", "session.lock");
-    private static final Pattern OLD_WRITER = Pattern.compile("1[.](0[.](?:[0-9]|10)|[12][.]0)");
 
     /** These files stay with the live world unless a separate player snapshot opts in. */
     public static boolean excluded(String relative) {
@@ -31,9 +29,6 @@ public final class SnapshotFilters {
     }
 
     static boolean legacyPlayerLayout(CheckpointManifest manifest) {
-        return NESTED_PLAYERS
-                && manifest != null
-                && manifest.antiCrashVersion != null
-                && OLD_WRITER.matcher(manifest.antiCrashVersion).matches();
+        return NESTED_PLAYERS && manifest != null && manifest.formatVersion < 5;
     }
 }

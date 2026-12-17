@@ -25,6 +25,20 @@ import java.util.concurrent.Executors;
 
 class CheckpointStoreTest {
     @Test
+    void playerStorageContractIsVersionedAndFutureFormatsAreRejected() {
+        var manifest = new CheckpointManifest();
+        assertEquals(5, manifest.formatVersion);
+        for (int version : new int[] {1, 2, 3, 4, 5}) {
+            manifest.formatVersion = version;
+            assertTrue(manifest.hasSupportedFormat());
+        }
+        for (int version : new int[] {-1, 0, 6}) {
+            manifest.formatVersion = version;
+            assertFalse(manifest.hasSupportedFormat());
+        }
+    }
+
+    @Test
     void discoverySkipsLargeWorldArraysWithoutRejectingRealManifestSize() throws Exception {
         AntiCrashConfig config = new AntiCrashConfig();
         config.logging.console = false;

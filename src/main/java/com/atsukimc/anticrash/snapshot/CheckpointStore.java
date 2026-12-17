@@ -154,6 +154,7 @@ public final class CheckpointStore {
         // lines are collected in a single tree walk and the manifest digest is appended to that
         // same list, so the manifest is written exactly once and the tree is scanned once.
         List<String> checksums = new ArrayList<>(checksumLines(temporary, manifest));
+        VanillaFileSnapshot.recordSelection(temporary, manifest, checksums);
         manifest.checksum = Hashing.sha256JoinedLines(checksums);
         AtomicFiles.writeJson(manifestFile, manifest);
         checksums.add(Hashing.sha256(manifestFile) + "  manifest.json");
@@ -616,11 +617,7 @@ public final class CheckpointStore {
             }
         }
         CheckpointManifest manifest = readManifest(normalized);
-        if (manifest == null
-                || (manifest.formatVersion != 1
-                        && manifest.formatVersion != 2
-                        && manifest.formatVersion != 3
-                        && manifest.formatVersion != 4)) {
+        if (manifest == null || !manifest.hasSupportedFormat()) {
             throw new IOException("Unsupported checkpoint manifest");
         }
         if (!normalized.getFileName().toString().equals(manifest.checkpointId))
@@ -729,10 +726,7 @@ public final class CheckpointStore {
         }
         CheckpointManifest manifest = readManifest(normalized);
         if (manifest == null
-                || (manifest.formatVersion != 1
-                        && manifest.formatVersion != 2
-                        && manifest.formatVersion != 3
-                        && manifest.formatVersion != 4)
+                || !manifest.hasSupportedFormat()
                 || !normalized.getFileName().toString().equals(manifest.checkpointId)) {
             throw new IOException("Unsupported checkpoint recovery manifest");
         }
@@ -1081,6 +1075,7 @@ public final class CheckpointStore {
             throw new IOException("Checkpoint manifest contains negative or missing counters");
         }
         if (manifest.runtimeCapsuleVersion >= 6) validateV6Manifest(manifest);
+        if (manifest.formatVersion >= 5) VanillaFileSnapshot.validateSelection(manifest);
         Set<String> dimensions = new HashSet<>();
         for (String dimension : manifest.dimensions) {
             if (dimension == null
