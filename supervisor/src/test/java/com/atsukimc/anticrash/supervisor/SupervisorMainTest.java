@@ -200,34 +200,40 @@ class SupervisorMainTest {
         assertEquals(0, supervisor.exitValue());
     }
 
+    @Test
+    void helpUsesAFilePlaceholderInBothLanguages() throws Exception {
+        for (String language : List.of("en", "ja")) {
+            Process process = runCli(List.of("--language", language, "--help"));
+            String output = waitFor(process);
+            assertEquals(0, process.exitValue(), language);
+            assertEquals(language.equals("en"), output.contains("Usage: java -jar"), language);
+            assertTrue(output.contains("java -jar <supervisor.jar>"), language);
+            assertTrue(output.contains("--dry-run"), language);
+        }
+    }
+
+    private static List<String> javaCommand(Class<?> mainClass) {
+        boolean windows = System.getProperty("os.name", "").startsWith("Windows");
+        Path executable =
+                Path.of(System.getProperty("java.home"), "bin", windows ? "java.exe" : "java");
+        return new ArrayList<>(
+                List.of(
+                        executable.toString(),
+                        "-cp",
+                        System.getProperty("java.class.path"),
+                        mainClass.getName()));
+    }
+
     private Process startSupervisor(
             String mode, Path launches, int maxRestarts, Path... extraArguments) throws Exception {
-        Path java =
-                Path.of(
-                        System.getProperty("java.home"),
-                        "bin",
-                        System.getProperty("os.name", "").toLowerCase().contains("win")
-                                ? "java.exe"
-                                : "java");
-        String classpath = System.getProperty("java.class.path");
-        List<String> child =
-                new ArrayList<>(
-                        List.of(
-                                java.toString(),
-                                "-cp",
-                                classpath,
-                                SupervisorChildFixture.class.getName(),
-                                mode,
-                                launches.toString()));
+        List<String> child = javaCommand(SupervisorChildFixture.class);
+        child.add(mode);
+        child.add(launches.toString());
         for (Path extraArgument : extraArguments) child.add(extraArgument.toString());
 
-        List<String> command =
+        List<String> args =
                 new ArrayList<>(
                         List.of(
-                                java.toString(),
-                                "-cp",
-                                classpath,
-                                SupervisorMain.class.getName(),
                                 "--workdir",
                                 temp.toString(),
                                 "--max-restarts",
@@ -239,7 +245,13 @@ class SupervisorMainTest {
                                 "--language",
                                 "en",
                                 "--"));
-        command.addAll(child);
+        args.addAll(child);
+        return runCli(args);
+    }
+
+    private Process runCli(List<String> args) throws Exception {
+        List<String> command = javaCommand(SupervisorMain.class);
+        command.addAll(args);
         return new ProcessBuilder(command)
                 .directory(temp.toFile())
                 .redirectErrorStream(true)
