@@ -50,7 +50,7 @@ public final class SavedWorldState {
         //? if >=26.1 {
         state.clockStates = capsule.clockStates;
         //?}
-        state.verifyFiles(root);
+        state.verifyFiles(root, false);
     }
 
     public static void verifyStaged(Path checkpoint, Path stagedWorld, CheckpointManifest manifest)
@@ -80,13 +80,13 @@ public final class SavedWorldState {
                             "Manifest game time", manifest.worldGameTime, world.gameTime);
                 }
             }
-            state.verifyFiles(stagedWorld);
+            state.verifyFiles(stagedWorld, manifest.formatVersion < 5);
         } catch (RuntimeException malformed) {
             throw new IOException("Invalid saved world state", malformed);
         }
     }
 
-    private void verifyFiles(Path root) throws IOException {
+    private void verifyFiles(Path root, boolean allowLegacyClockDefaults) throws IOException {
         CompoundTag data = readData(root, "level.dat", "Data");
         boolean foundOverworld = false;
         for (var world : worlds) {
@@ -117,20 +117,29 @@ public final class SavedWorldState {
         }
         if (!foundOverworld) throw new IOException("Missing overworld at checkpoint cut");
         //? if >=26.1 {
-        if (formatVersion >= 8) verifyClocks(root);
+        if (formatVersion >= 8) verifyClocks(root, allowLegacyClockDefaults);
         //?}
     }
 
     //? if >=26.1 {
-    private void verifyClocks(Path root) throws IOException {
-        CompoundTag data = readData(root, "data/minecraft/world_clocks.dat", "data");
-        if (clockStates == null || data.size() != clockStates.size()) {
-            throw new IOException("Saved world clock count differs from checkpoint");
-        }
-        var remaining = new HashSet<>(data.keySet());
+    private void verifyClocks(Path root, boolean allowLegacyDefaults) throws IOException {
+        if (clockStates == null) throw new IOException("Missing checkpoint world clocks");
+        String file = "data/minecraft/world_clocks.dat";
+        boolean neverWritten =
+                allowLegacyDefaults
+                        && Files.notExists(
+                                ChecksumPaths.safeRelative(root, file), LinkOption.NOFOLLOW_LINKS);
+        CompoundTag data = neverWritten ? new CompoundTag() : readData(root, file, "data");
+        var seen = new HashSet<String>();
         for (ClockSnapshot expected : clockStates) {
-            if (expected == null || !remaining.remove(expected.id())) {
-                throw new IOException("Missing or duplicate saved world clock");
+            if (expected == null || !seen.add(expected.id()))
+                throw new IOException("Missing or duplicate checkpoint world clock");
+            if (data.get(expected.id()) == null) {
+                // ServerClockManager.init creates every registry entry before loading its map.
+                // With advance_time off, pre-v5 saves can omit a never-modified clock. We still
+                // compare the complete live registry after load, before the first game tick.
+                if (allowLegacyDefaults && expected.isVanillaInitialState()) continue;
+                throw new IOException("Missing saved world clock " + expected.id());
             }
             var state =
                     ClockState.CODEC
@@ -147,6 +156,7 @@ public final class SavedWorldState {
                                 + actual.canonical());
             }
         }
+        if (!seen.containsAll(data.keySet())) throw new IOException("Unexpected saved world clock");
     }
 
     //?}

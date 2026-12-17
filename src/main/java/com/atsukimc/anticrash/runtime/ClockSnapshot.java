@@ -34,6 +34,11 @@ public record ClockSnapshot(
                 id, state.totalTicks(), state.partialTick(), state.rate(), state.paused());
     }
 
+    /** Defaults in the 26.1–26.3 ServerClockManager instance constructor. */
+    public boolean isVanillaInitialState() {
+        return totalTicks == 0 && Float.compare(partialTick, 0f) == 0 && rate == 1f && !paused;
+    }
+
     public static List<ClockSnapshot> capture(MinecraftServer server) {
         List<ClockSnapshot> result = new ArrayList<>();
         server.clockManager()

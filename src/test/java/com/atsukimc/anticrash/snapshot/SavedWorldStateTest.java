@@ -211,6 +211,50 @@ class SavedWorldStateTest {
     }
 
     @Test
+    void oldSavesCanOmitOnlyAClockVanillaWouldInitializeIdentically(@TempDir Path checkpoint)
+            throws Exception {
+        var legacy = new CheckpointManifest();
+        legacy.formatVersion = 4;
+        legacy.runtimeCapsuleVersion = capsule.formatVersion;
+        legacy.worldGameTime = capsule.worlds.get(0).gameTime;
+        for (var world : capsule.worlds) legacy.dimensions.add(world.dimension);
+        var first = capsule.clockStates.get(0);
+        var untouched = new ClockSnapshot("test:frozen", 0L, 0f, 1f, false);
+        capsule.clockStates = List.of(first, untouched);
+        Path payload = checkpoint.resolve("runtime-capsule.json");
+        AtomicFiles.writeJson(payload, capsule);
+        SavedWorldState.verifyStaged(checkpoint, root, legacy);
+        assertThrows(IOException.class, () -> SavedWorldState.verify(root, capsule));
+        legacy.formatVersion = 5;
+        assertThrows(
+                IOException.class, () -> SavedWorldState.verifyStaged(checkpoint, root, legacy));
+        legacy.formatVersion = 4;
+
+        for (ClockSnapshot missing :
+                List.of(
+                        new ClockSnapshot(untouched.id(), 1L, 0f, 1f, false),
+                        new ClockSnapshot(untouched.id(), 0L, 0.25f, 1f, false),
+                        new ClockSnapshot(untouched.id(), 0L, 0f, 0.5f, false),
+                        new ClockSnapshot(untouched.id(), 0L, 0f, 1f, true))) {
+            capsule.clockStates = List.of(first, missing);
+            AtomicFiles.writeJson(payload, capsule);
+            assertThrows(
+                    IOException.class,
+                    () -> SavedWorldState.verifyStaged(checkpoint, root, legacy));
+        }
+        capsule.clockStates = List.of(untouched);
+        AtomicFiles.writeJson(payload, capsule);
+        assertThrows(
+                IOException.class, () -> SavedWorldState.verifyStaged(checkpoint, root, legacy));
+        Files.delete(root.resolve("data/minecraft/world_clocks.dat"));
+        capsule.worlds.get(0).timeOfDay = 0;
+        capsule.clockStates = List.of(new ClockSnapshot(first.id(), 0L, 0f, 1f, false), untouched);
+        AtomicFiles.writeJson(payload, capsule);
+        SavedWorldState.verifyStaged(checkpoint, root, legacy);
+        assertThrows(IOException.class, () -> SavedWorldState.verify(root, capsule));
+    }
+
+    @Test
     void readsTheNativeClockMapAndDragonFightStore() throws Exception {
         var registry = new MappedRegistry<WorldClock>(Registries.WORLD_CLOCK, Lifecycle.stable());
         var day =
