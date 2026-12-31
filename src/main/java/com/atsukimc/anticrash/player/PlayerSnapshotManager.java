@@ -104,6 +104,7 @@ public final class PlayerSnapshotManager {
 
     private PlayerSnapshotData captureOne(ServerPlayer player) throws IOException {
         PlayerSnapshotData data = new PlayerSnapshotData();
+        data.recordSelection(config.playerSnapshot);
 
         data.uuid = player.getStringUUID();
 
@@ -259,7 +260,8 @@ public final class PlayerSnapshotManager {
             } catch (Exception exception) {
                 throw new IOException("Invalid player snapshot UUID", exception);
             }
-            validatePayload(data);
+            if (config.playerSnapshot.enabled)
+                validatePayload(data, data.selected(config.playerSnapshot));
             if (validated.putIfAbsent(uuid, data) != null)
                 throw new IOException("Duplicate player snapshot UUID: " + uuid);
         }
@@ -270,40 +272,41 @@ public final class PlayerSnapshotManager {
         restored.clear();
     }
 
-    private void validatePayload(PlayerSnapshotData data) throws IOException {
-        validateFiniteFields(data);
-        if (config.playerSnapshot.dimension
+    private void validatePayload(PlayerSnapshotData data, AntiCrashConfig.PlayerSnapshot fields)
+            throws IOException {
+        validateFiniteFields(data, fields);
+        if (fields.dimension
                 && (data.dimension == null
                         || data.dimension.isBlank()
                         || data.dimension.length() > 512)) {
             throw new IOException("Player snapshot dimension is missing or invalid");
         }
-        if (config.playerSnapshot.gamemode
+        if (fields.gamemode
                 && data.gamemode != null
                 && !Set.of("survival", "creative", "adventure", "spectator")
                         .contains(data.gamemode)) {
             throw new IOException("Invalid player gamemode: " + data.gamemode);
         }
-        if (config.playerSnapshot.abilities) {
+        if (fields.abilities) {
             if (data.abilitiesNbt == null)
                 throw new IOException("Enabled abilities snapshot is missing");
             NbtCodec.decodeCompound(data.abilitiesNbt);
         }
         boolean inventoryEnabled =
-                config.playerSnapshot.inventoryMain
-                        || config.playerSnapshot.inventoryArmor
-                        || config.playerSnapshot.inventoryOffhand
-                        || config.playerSnapshot.selectedHotbarSlot;
+                fields.inventoryMain
+                        || fields.inventoryArmor
+                        || fields.inventoryOffhand
+                        || fields.selectedHotbarSlot;
         if (inventoryEnabled) {
             if (data.inventory == null)
                 throw new IOException("Enabled inventory snapshot is missing");
             data.inventory.validatePortable(
-                    config.playerSnapshot.inventoryMain,
-                    config.playerSnapshot.inventoryArmor,
-                    config.playerSnapshot.inventoryOffhand,
-                    config.playerSnapshot.selectedHotbarSlot);
+                    fields.inventoryMain,
+                    fields.inventoryArmor,
+                    fields.inventoryOffhand,
+                    fields.selectedHotbarSlot);
         }
-        if (config.playerSnapshot.enderChest) {
+        if (fields.enderChest) {
             if (data.enderChestNbt == null)
                 throw new IOException("Enabled Ender Chest snapshot is missing");
 
@@ -311,7 +314,7 @@ public final class PlayerSnapshotManager {
                 throw new IOException("Ender Chest snapshot is not an NBT list");
             }
         }
-        if (config.playerSnapshot.potionEffects) {
+        if (fields.potionEffects) {
             if (data.effectsNbt == null || data.effectsNbt.size() > 1024) {
                 throw new IOException("Enabled effect snapshot is missing or too large");
             }
@@ -324,7 +327,7 @@ public final class PlayerSnapshotManager {
                 }
             }
         }
-        if (config.playerSnapshot.spawnPoint
+        if (fields.spawnPoint
                 && data.hasSpawnPoint
                 && (data.spawnDimension == null
                         || data.spawnDimension.isBlank()
@@ -339,17 +342,18 @@ public final class PlayerSnapshotManager {
         PlayerSnapshotData data = snapshots.get(player.getUUID());
 
         if (data == null) return true;
+        var fields = data.selected(config.playerSnapshot);
         try {
             MinecraftServer server = VersionLevels.server(player);
             ServerLevel target = VersionLevels.level(player);
 
-            if (config.playerSnapshot.dimension) {
+            if (fields.dimension) {
                 target = findWorld(server, data.dimension);
                 if (target == null)
                     throw new IllegalStateException(
                             "snapshot dimension is unavailable: " + data.dimension);
             }
-            validateFiniteFields(data);
+            validateFiniteFields(data, fields);
 
             // Decode and resolve every enabled optional payload before changing position,
             // inventory, effects, or any other live state. A malformed late field must not
@@ -357,31 +361,31 @@ public final class PlayerSnapshotManager {
 
             Consumer<Abilities> abilities = null;
 
-            if (config.playerSnapshot.abilities) {
+            if (fields.abilities) {
                 if (data.abilitiesNbt == null)
                     throw new IOException("Enabled abilities snapshot is missing");
 
                 abilities = VersionStorage.abilities(NbtCodec.decodeCompound(data.abilitiesNbt));
             }
             boolean inventoryEnabled =
-                    config.playerSnapshot.inventoryMain
-                            || config.playerSnapshot.inventoryArmor
-                            || config.playerSnapshot.inventoryOffhand
-                            || config.playerSnapshot.selectedHotbarSlot;
+                    fields.inventoryMain
+                            || fields.inventoryArmor
+                            || fields.inventoryOffhand
+                            || fields.selectedHotbarSlot;
             if (inventoryEnabled) {
                 if (data.inventory == null)
                     throw new IOException("Enabled inventory snapshot is missing");
                 data.inventory.validate(
                         player,
-                        config.playerSnapshot.inventoryMain,
-                        config.playerSnapshot.inventoryArmor,
-                        config.playerSnapshot.inventoryOffhand,
-                        config.playerSnapshot.selectedHotbarSlot);
+                        fields.inventoryMain,
+                        fields.inventoryArmor,
+                        fields.inventoryOffhand,
+                        fields.selectedHotbarSlot);
             }
 
             Runnable enderChest = null;
 
-            if (config.playerSnapshot.enderChest) {
+            if (fields.enderChest) {
                 if (data.enderChestNbt == null)
                     throw new IOException("Enabled Ender Chest snapshot is missing");
 
@@ -395,7 +399,7 @@ public final class PlayerSnapshotManager {
 
             List<MobEffectInstance> effects = null;
 
-            if (config.playerSnapshot.potionEffects) {
+            if (fields.potionEffects) {
                 if (data.effectsNbt == null)
                     throw new IOException("Enabled effect snapshot is missing");
                 effects = new ArrayList<>(data.effectsNbt.size());
@@ -415,40 +419,29 @@ public final class PlayerSnapshotManager {
 
             ServerLevel spawnWorld = null;
 
-            if (config.playerSnapshot.spawnPoint && data.hasSpawnPoint) {
+            if (fields.spawnPoint && data.hasSpawnPoint) {
                 spawnWorld = findWorld(server, data.spawnDimension);
                 if (spawnWorld == null)
                     throw new IOException("Spawn dimension is unavailable: " + data.spawnDimension);
             }
-            if (config.playerSnapshot.gamemode
+            if (fields.gamemode
                     && data.gamemode != null
                     && !Set.of("survival", "creative", "adventure", "spectator")
                             .contains(data.gamemode)) {
                 throw new IOException("Invalid player gamemode: " + data.gamemode);
             }
 
-            if (config.playerSnapshot.dimension
-                    || config.playerSnapshot.position
-                    || config.playerSnapshot.rotation) {
-                double x = config.playerSnapshot.position ? data.x : player.getX(),
-                        y = config.playerSnapshot.position ? data.y : player.getY(),
-                        z = config.playerSnapshot.position ? data.z : player.getZ();
+            if (fields.dimension || fields.position || fields.rotation) {
+                double x = fields.position ? data.x : player.getX(),
+                        y = fields.position ? data.y : player.getY(),
+                        z = fields.position ? data.z : player.getZ();
 
-                float yaw = config.playerSnapshot.rotation ? data.yaw : player.getViewYRot(0),
-                        pitch = config.playerSnapshot.rotation ? data.pitch : player.getViewXRot(0);
+                float yaw = fields.rotation ? data.yaw : player.getViewYRot(0),
+                        pitch = fields.rotation ? data.pitch : player.getViewXRot(0);
 
-                // teleportTo() also handles the same-world case through connection.teleport, which
-                // tells the client its new position; absMoveTo (absSnapTo from 1.21.5) alone left
-                // the client elsewhere.
-
-                //? if <=1.21.1 {
-                /*player.teleportTo(target, x, y, z, yaw, pitch);
-                *///?} else {
-                player.teleportTo(target, x, y, z, Set.of(), yaw, pitch, false);
-                //?}
-
+                VersionLevels.restorePosition(player, target, x, y, z, yaw, pitch);
             }
-            if (config.playerSnapshot.gamemode && data.gamemode != null)
+            if (fields.gamemode && data.gamemode != null)
                 player.setGameMode(
                         GameType.byName(data.gamemode, player.gameMode.getGameModeForPlayer()));
 
@@ -461,33 +454,25 @@ public final class PlayerSnapshotManager {
                     data.inventory != null
                             && data.inventory.restore(
                                     player,
-                                    config.playerSnapshot.inventoryMain,
-                                    config.playerSnapshot.inventoryArmor,
-                                    config.playerSnapshot.inventoryOffhand,
-                                    config.playerSnapshot.selectedHotbarSlot);
-            if (config.playerSnapshot.experienceLevel)
-                player.setExperienceLevels(data.experienceLevel);
+                                    fields.inventoryMain,
+                                    fields.inventoryArmor,
+                                    fields.inventoryOffhand,
+                                    fields.selectedHotbarSlot);
+            if (fields.experienceLevel) player.setExperienceLevels(data.experienceLevel);
 
-            if (config.playerSnapshot.experienceProgress)
-                player.experienceProgress = data.experienceProgress;
-            if (config.playerSnapshot.experienceTotal)
-                player.totalExperience = data.experienceTotal;
+            if (fields.experienceProgress) player.experienceProgress = data.experienceProgress;
+            if (fields.experienceTotal) player.totalExperience = data.experienceTotal;
 
             if (enderChest != null) enderChest.run();
 
-            if (config.playerSnapshot.health) player.setHealth(data.health);
-            if (config.playerSnapshot.absorption) player.setAbsorptionAmount(data.absorption);
+            if (fields.foodLevel) player.getFoodData().setFoodLevel(data.foodLevel);
 
-            if (config.playerSnapshot.foodLevel) player.getFoodData().setFoodLevel(data.foodLevel);
-
-            if (config.playerSnapshot.foodSaturation)
-                player.getFoodData().setSaturation(data.foodSaturation);
+            if (fields.foodSaturation) player.getFoodData().setSaturation(data.foodSaturation);
 
             //? if <=1.21.1 {
-            /*if (config.playerSnapshot.foodExhaustion)
-                player.getFoodData().setExhaustion(data.foodExhaustion);
+            /*if (fields.foodExhaustion) player.getFoodData().setExhaustion(data.foodExhaustion);
             *///?} else {
-            if (config.playerSnapshot.foodExhaustion)
+            if (fields.foodExhaustion)
                 ((com.atsukimc.anticrash.mixin.HungerManagerAccessorMixin) player.getFoodData())
                         .anticrash$setExhaustion(data.foodExhaustion);
             //?}
@@ -497,13 +482,16 @@ public final class PlayerSnapshotManager {
 
                 for (MobEffectInstance effect : effects) player.addEffect(effect);
             }
-            if (config.playerSnapshot.velocity)
+            // Applying or removing health/absorption effects changes the legal maximum.
+            if (fields.health) player.setHealth(data.health);
+            if (fields.absorption) player.setAbsorptionAmount(data.absorption);
+            if (fields.velocity)
                 player.setDeltaMovement(data.velocityX, data.velocityY, data.velocityZ);
 
-            if (config.playerSnapshot.fallDistance) player.fallDistance = data.fallDistance;
-            if (config.playerSnapshot.fireTicks) player.setRemainingFireTicks(data.fireTicks);
+            if (fields.fallDistance) player.fallDistance = data.fallDistance;
+            if (fields.fireTicks) player.setRemainingFireTicks(data.fireTicks);
 
-            if (config.playerSnapshot.air) player.setAirSupply(data.air);
+            if (fields.air) player.setAirSupply(data.air);
 
             //? if <=1.21.4 {
             /*if (spawnWorld != null)
@@ -535,6 +523,13 @@ public final class PlayerSnapshotManager {
                         false);
             //?}
 
+            if (fields.spawnPoint && !data.hasSpawnPoint) {
+                //? if <=1.21.4 {
+                /*player.setRespawnPosition(Level.OVERWORLD, null, 0.0F, false, false);
+                *///?} else {
+                player.setRespawnPosition(null, false);
+                //?}
+            }
             if (inventoryChanged) player.inventoryMenu.sendAllDataToRemote();
 
             restored.add(player.getUUID());
@@ -555,58 +550,56 @@ public final class PlayerSnapshotManager {
         return null;
     }
 
-    private void validateFiniteFields(PlayerSnapshotData data) throws IOException {
-        if (config.playerSnapshot.position
+    private static void validateFiniteFields(
+            PlayerSnapshotData data, AntiCrashConfig.PlayerSnapshot fields) throws IOException {
+        if (fields.position
                 && !(Double.isFinite(data.x)
                         && Double.isFinite(data.y)
                         && Double.isFinite(data.z))) {
             throw new IOException("Player snapshot position is not finite");
         }
-        if (config.playerSnapshot.rotation
-                && !(Float.isFinite(data.yaw) && Float.isFinite(data.pitch))) {
+        if (fields.rotation && !(Float.isFinite(data.yaw) && Float.isFinite(data.pitch))) {
             throw new IOException("Player snapshot rotation is not finite");
         }
-        if (config.playerSnapshot.experienceProgress && !Float.isFinite(data.experienceProgress))
+        if (fields.experienceProgress && !Float.isFinite(data.experienceProgress))
             throw new IOException("Experience progress is not finite");
-        if (config.playerSnapshot.health && !Float.isFinite(data.health))
+        if (fields.health && !Float.isFinite(data.health))
             throw new IOException("Health is not finite");
-        if (config.playerSnapshot.absorption && !Float.isFinite(data.absorption))
+        if (fields.absorption && !Float.isFinite(data.absorption))
             throw new IOException("Absorption is not finite");
-        if (config.playerSnapshot.foodSaturation && !Float.isFinite(data.foodSaturation))
+        if (fields.foodSaturation && !Float.isFinite(data.foodSaturation))
             throw new IOException("Food saturation is not finite");
-        if (config.playerSnapshot.foodExhaustion && !Float.isFinite(data.foodExhaustion))
+        if (fields.foodExhaustion && !Float.isFinite(data.foodExhaustion))
             throw new IOException("Food exhaustion is not finite");
-        if (config.playerSnapshot.velocity
+        if (fields.velocity
                 && !(Double.isFinite(data.velocityX)
                         && Double.isFinite(data.velocityY)
                         && Double.isFinite(data.velocityZ)))
             throw new IOException("Velocity is not finite");
 
         //? if <=1.21.4 {
-        /*if (config.playerSnapshot.fallDistance && !Float.isFinite(data.fallDistance))
+        /*if (fields.fallDistance && !Float.isFinite(data.fallDistance))
             throw new IOException("Fall distance is not finite");
         *///?} else {
-        if (config.playerSnapshot.fallDistance && !Double.isFinite(data.fallDistance))
+        if (fields.fallDistance && !Double.isFinite(data.fallDistance))
             throw new IOException("Fall distance is not finite");
         //?}
 
         //? if <=1.21.8 {
-        /*if (config.playerSnapshot.spawnPoint
-                && data.hasSpawnPoint
-                && !Float.isFinite(data.spawnAngle))
+        /*if (fields.spawnPoint && data.hasSpawnPoint && !Float.isFinite(data.spawnAngle))
             throw new IOException("Spawn angle is not finite");
         *///?} else {
-        if (config.playerSnapshot.spawnPoint
+        if (fields.spawnPoint
                 && data.hasSpawnPoint
                 && (!Float.isFinite(data.spawnAngle) || !Float.isFinite(data.spawnPitch)))
             throw new IOException("Spawn angle is not finite");
         //?}
-        if (config.playerSnapshot.experienceProgress
+        if (fields.experienceProgress
                 && (data.experienceProgress < 0.0F || data.experienceProgress > 1.0F))
             throw new IOException("Experience progress is outside 0..1");
-        if (config.playerSnapshot.experienceLevel && data.experienceLevel < 0)
+        if (fields.experienceLevel && data.experienceLevel < 0)
             throw new IOException("Experience level is negative");
-        if (config.playerSnapshot.experienceTotal && data.experienceTotal < 0)
+        if (fields.experienceTotal && data.experienceTotal < 0)
             throw new IOException("Total experience is negative");
     }
 }
