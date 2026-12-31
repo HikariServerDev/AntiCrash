@@ -70,7 +70,7 @@ public final class LogicalDeltaMaterializer {
                             chunk.packedPosition,
                             "region",
                             chunk.payloadBase64);
-            changed.add(relative(destinationWorld, file));
+            trackRegion(changed, destinationWorld, file, chunk.packedPosition);
         }
         Set<String> replacedEntityChunks = new HashSet<>();
         for (LogicalEntityChunkDelta chunk : delta.entityChunks) {
@@ -98,7 +98,7 @@ public final class LogicalDeltaMaterializer {
                                 "entities",
                                 chunk.payloadBase64);
             }
-            if (file != null) changed.add(relative(destinationWorld, file));
+            if (file != null) trackRegion(changed, destinationWorld, file, chunk.packedPosition);
         }
         for (LogicalTombstone tombstone : delta.tombstones) {
             if (tombstone == null
@@ -118,7 +118,8 @@ public final class LogicalDeltaMaterializer {
                             tombstone.dimension,
                             tombstone.packedPosition,
                             tombstone.key);
-            if (file != null) changed.add(relative(destinationWorld, file));
+            if (file != null)
+                trackRegion(changed, destinationWorld, file, tombstone.packedPosition);
         }
         String metadata = delta.componentStatus.get("LEVEL_DAT_PAYLOAD");
         if (metadata != null) {
@@ -133,10 +134,19 @@ public final class LogicalDeltaMaterializer {
             }
             changed.add("level.dat");
         }
-        for (String path : changed) refresh(view, destinationWorld, path);
+        // Vanilla can create, replace or delete c.x.z.mcc alongside the region file.
+        // Reconcile the final state once, even if several writes touched the same region.
+        view.files.removeIf(file -> changed.contains(file.path));
+        int reused = view.files.size();
+        for (String path : changed) {
+            if (path.endsWith(".mcc")
+                    && Files.notExists(destinationWorld.resolve(path), LinkOption.NOFOLLOW_LINKS))
+                continue;
+            refresh(view, destinationWorld, path);
+        }
         view.backend = "LOGICAL_DELTA";
-        view.changedFiles = changed.size();
-        view.reusedFiles = Math.max(0, view.files.size() - changed.size());
+        view.changedFiles = view.files.size() - reused;
+        view.reusedFiles = reused;
         view.totalBytes = 0L;
         for (SnapshotFile file : view.files) view.totalBytes += Math.max(0L, file.size);
         return view;
@@ -341,6 +351,20 @@ public final class LogicalDeltaMaterializer {
         }
     }
 
+    private static void trackRegion(Set<String> changed, Path root, Path file, long packed) {
+        changed.add(relative(root, file));
+        ChunkPos pos = VersionChunkPos.unpack(packed);
+        changed.add(
+                relative(
+                        root,
+                        file.resolveSibling(
+                                "c."
+                                        + VersionChunkPos.x(pos)
+                                        + "."
+                                        + VersionChunkPos.z(pos)
+                                        + ".mcc")));
+    }
+
     private static String relative(Path root, Path file) {
         return root.relativize(file).toString().replace('\\', '/');
     }
@@ -359,12 +383,6 @@ public final class LogicalDeltaMaterializer {
                         facts.modifiedTime(),
                         facts.changeTime(),
                         Hashing.sha256(file));
-        for (int index = 0; index < result.files.size(); index++) {
-            if (relative.equals(result.files.get(index).path)) {
-                result.files.set(index, replacement);
-                return;
-            }
-        }
         result.files.add(replacement);
     }
 }
