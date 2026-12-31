@@ -120,11 +120,15 @@ public final class TransactionJournal implements AutoCloseable {
                     String line = bounded.text;
                     if (line.isBlank()) continue;
                     try {
-                        TransactionRecord record =
-                                COMPACT_GSON.fromJson(line, TransactionRecord.class);
+                        JournalEntry record = COMPACT_GSON.fromJson(line, JournalEntry.class);
                         if (record == null
                                 || record.formatVersion != 1
-                                || record.transactionId == null) {
+                                || record.transactionId == null
+                                || record.transactionId.isBlank()
+                                || record.checkpointId == null
+                                || record.checkpointId.isBlank()
+                                || !("UNRESOLVED".equals(record.reconciliationStatus)
+                                        || "RESOLVED".equals(record.reconciliationStatus))) {
                             malformed++;
                         } else if (("*".equals(record.checkpointId)
                                         || "*".equals(record.fallbackCheckpointId)
@@ -141,6 +145,12 @@ public final class TransactionJournal implements AutoCloseable {
             }
         }
         return new ScanResult(unresolved, malformed);
+    }
+
+    // Writer defaults on TransactionRecord would turn missing fields into valid records.
+    private static final class JournalEntry {
+        int formatVersion;
+        String transactionId, checkpointId, fallbackCheckpointId, reconciliationStatus;
     }
 
     /** Avoids BufferedReader.readLine allocating an attacker-controlled multi-gigabyte String. */
