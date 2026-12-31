@@ -64,6 +64,7 @@ public final class AntiCrashConfig {
                         "Unsupported future config_version: " + config.configVersion);
             }
             config.validate(warning);
+            checkRecoveryValues(values);
             warnUnknownKeys(values, warning, config.language);
             warnUnsafeConfigPermissions(file, warning, config.language);
             // Never rewrite a current, valid user file merely because it is intentionally
@@ -115,6 +116,7 @@ public final class AntiCrashConfig {
                         "Unsupported future config_version: " + loaded.configVersion);
             }
             loaded.validate(warning);
+            checkRecoveryValues(values);
             warnUnknownKeys(values, warning, loaded.language);
             warnUnsafeConfigPermissions(file, warning, loaded.language);
             loaded.configVersion = CURRENT_VERSION;
@@ -941,6 +943,13 @@ public final class AntiCrashConfig {
         }
     }
 
+    private static void checkRecoveryValues(Map<String, String> values) {
+        if (!oneOf(values.getOrDefault("recovery.policy", "AUTO"), "AUTO", "ASK", "MANUAL"))
+            throw new IllegalArgumentException("Invalid recovery.policy");
+        if (!oneOf(values.getOrDefault("recovery.fidelity", "OPTIMIZED"), "STRICT", "OPTIMIZED"))
+            throw new IllegalArgumentException("Invalid recovery.fidelity");
+    }
+
     private void validateRecovery(Consumer<String> warning) {
         if (!oneOf(recovery.policy, "AUTO", "ASK", "MANUAL")) {
             warning.accept(MessageCatalog.text(language, "config.recovery_policy"));
@@ -1098,7 +1107,7 @@ public final class AntiCrashConfig {
 
     public String toToml() {
         return """
-        # AntiCrash 1.2.1 - complete user configuration / 完全設定
+        # AntiCrash 1.2.2 - complete user configuration / 完全設定
         # User settings only. Run markers, recovery state and checkpoints are stored
         # under .anticrash/ and must never be copied into this file.
         # ユーザー設定専用です。実行・復旧状態は .anticrash/ に分離して保存されます。
@@ -1222,7 +1231,8 @@ public final class AntiCrashConfig {
         # STRICT verifies the checkpoint tick domain and captured runtime categories
         # before the first resumed tick. OPTIMIZED keeps the lightweight legacy planner.
         fidelity = "%s"
-        # Both defaults keep the first restored world tick stopped until /ac start.
+        # Preparation always freezes game ticks. freeze_after_restore is kept for compatibility.
+        # require_manual_start takes precedence. Set it to false to request a validated auto-start.
         freeze_after_restore = %s
         require_manual_start = %s
         # Display text shown to joining players; the actual registered command remains /ac start.
@@ -1601,7 +1611,7 @@ public final class AntiCrashConfig {
             Set<String> declaredSections = new HashSet<>();
             String section = "";
             for (String rawLine : input.split("\\R", -1)) {
-                String line = rawLine.trim();
+                String line = stripComment(rawLine.trim());
                 if (line.isEmpty() || line.startsWith("#")) continue;
                 if (line.startsWith("[") && line.endsWith("]")) {
                     section = line.substring(1, line.length() - 1).trim().toLowerCase(Locale.ROOT);
@@ -1617,7 +1627,7 @@ public final class AntiCrashConfig {
                 if (equals <= 0)
                     throw new IllegalArgumentException("Invalid TOML line: " + rawLine);
                 String key = line.substring(0, equals).trim().toLowerCase(Locale.ROOT);
-                String value = stripComment(line.substring(equals + 1).trim());
+                String value = line.substring(equals + 1).trim();
                 if (key.isEmpty() || value.isEmpty())
                     throw new IllegalArgumentException("Invalid TOML key/value: " + rawLine);
                 value = parseValue(value, rawLine);
@@ -1630,26 +1640,33 @@ public final class AntiCrashConfig {
         }
 
         private static String stripComment(String value) {
-            boolean quoted = false;
-            boolean escaped = false;
+            char quote = 0;
             for (int i = 0; i < value.length(); i++) {
                 char c = value.charAt(i);
-                if (quoted && escaped) {
-                    escaped = false;
+                if (quote == '"' && c == '\\') {
+                    i++;
                     continue;
                 }
-                if (quoted && c == '\\') {
-                    escaped = true;
+                if (quote != 0) {
+                    if (c == quote) quote = 0;
                     continue;
                 }
-                if (c == '"') quoted = !quoted;
-                if (c == '#' && !quoted) return value.substring(0, i).trim();
+                if (c == '"' || c == '\'') quote = c;
+                if (c == '#') return value.substring(0, i).trim();
             }
-            if (quoted || escaped) throw new IllegalArgumentException("Unterminated TOML string");
+            if (quote != 0) throw new IllegalArgumentException("Unterminated TOML string");
             return value;
         }
 
         private static String parseValue(String value, String rawLine) {
+            if (value.startsWith("'")) {
+                if (value.indexOf('\'', 1) != value.length() - 1 || value.length() < 2)
+                    throw new IllegalArgumentException("Invalid TOML literal: " + rawLine);
+                return value.substring(1, value.length() - 1);
+            }
+            if (value.contains("_") && value.matches("[+-]?[0-9]+(?:_[0-9]+)+"))
+                return value.replace("_", "");
+
             if (!value.startsWith("\"")) {
                 if (value.indexOf('"') >= 0)
                     throw new IllegalArgumentException("Invalid TOML string: " + rawLine);
@@ -1661,6 +1678,8 @@ public final class AntiCrashConfig {
             StringBuilder decoded = new StringBuilder(input.length());
             for (int index = 0; index < input.length(); index++) {
                 char character = input.charAt(index);
+                if (character == '"')
+                    throw new IllegalArgumentException("Unexpected quote: " + rawLine);
                 if (character != '\\') {
                     decoded.append(character);
                     continue;
