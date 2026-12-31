@@ -90,4 +90,15 @@ class RestartHelperTest {
         assertFalse(RestartHelper.shouldRetry(0, false, 1));
         assertFalse(RestartHelper.shouldRetry(3, false, 3));
     }
+
+    @Test
+    void normalizesAllJvmFlagsWithoutChangingApplicationArguments() {
+        String on = "-XX:+ExitOnOutOfMemoryError", off = "-XX:-ExitOnOutOfMemoryError";
+        assertEquals(
+                List.of("java", on, "-jar", "server.jar", off),
+                RestartHelper.hardenedCommand(List.of("java", on, off, "-jar", "server.jar", off)));
+        assertEquals(
+                List.of("java", on, "-cp", "libs", "Main", off),
+                RestartHelper.hardenedCommand(List.of("java", "-cp", "libs", "Main", off)));
+    }
 }

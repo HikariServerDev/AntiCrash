@@ -2021,6 +2021,15 @@ public final class RuntimeCapsuleManager {
         }
     }
 
+    static <T> void clearForReplacement(
+            LevelChunkTicks<T> scheduler, long gameTime, boolean hasReplacement) {
+        // FULL chunks may still have SavedTicks reserving positions in the deduplication set.
+        // Unpack while detached, then remove them along with the live queue before replay.
+        // An empty live snapshot may still have dormant Vanilla ticks in the chunk NBT.
+        if (hasReplacement) scheduler.unpack(gameTime);
+        scheduler.removeIf(ignored -> true);
+    }
+
     private static void restoreBlockQueue(
             ServerLevel world, LevelChunk chunk, List<ScheduledTickSnapshot> ticks) {
         ChunkPos pos = chunk.getPos();
@@ -2029,7 +2038,7 @@ public final class RuntimeCapsuleManager {
 
         world.getBlockTicks().removeContainer(pos);
 
-        scheduler.removeIf(ignored -> true);
+        clearForReplacement(scheduler, world.getGameTime(), !ticks.isEmpty());
 
         for (ScheduledTickSnapshot tick : ticks) {
             Block type = VersionIds.value(VersionIds.blocks(), VersionIds.tryParse(tick.type));
@@ -2054,7 +2063,7 @@ public final class RuntimeCapsuleManager {
 
         world.getFluidTicks().removeContainer(pos);
 
-        scheduler.removeIf(ignored -> true);
+        clearForReplacement(scheduler, world.getGameTime(), !ticks.isEmpty());
 
         for (ScheduledTickSnapshot tick : ticks) {
             Fluid type = VersionIds.value(VersionIds.fluids(), VersionIds.tryParse(tick.type));

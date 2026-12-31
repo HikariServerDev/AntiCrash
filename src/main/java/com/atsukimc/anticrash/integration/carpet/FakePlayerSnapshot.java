@@ -42,6 +42,9 @@ public final class FakePlayerSnapshot {
     public String currentBlock;
     public String vehicleUuid;
 
+    /** Null for older checkpoints, whose relative seat order is unknown. */
+    public Integer passengerIndex;
+
     /**
      * The vehicle the FakePlayer rides, with its other passengers, as NBT taken at the cut. Vanilla
      * does not write an entity ridden by a player into its chunk: it lives only in that player's

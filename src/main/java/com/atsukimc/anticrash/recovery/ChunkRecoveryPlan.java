@@ -162,7 +162,7 @@ public final class ChunkRecoveryPlan {
                         ENTITY_TICKING_TICKET_LEVEL,
                         false,
                         maxPreloadChunks);
-                addAnchors(entries, safeAnchors, entityTicking, maxPreloadChunks);
+                addAnchors(entries, safeAnchors, entityTicking, blockTicking, maxPreloadChunks);
             }
             case ENTITY_TICKING -> {
                 addAll(
@@ -192,7 +192,7 @@ public final class ChunkRecoveryPlan {
                         ENTITY_TICKING_TICKET_LEVEL,
                         false,
                         maxPreloadChunks);
-                addAnchors(entries, safeAnchors, entityTicking, maxPreloadChunks);
+                addAnchors(entries, safeAnchors, entityTicking, blockTicking, maxPreloadChunks);
             }
             case ALL -> {
                 addAll(entries, loaded, FULL_TICKET_LEVEL, false, maxPreloadChunks);
@@ -224,7 +224,7 @@ public final class ChunkRecoveryPlan {
                         ENTITY_TICKING_TICKET_LEVEL,
                         false,
                         maxPreloadChunks);
-                addAnchors(entries, safeAnchors, entityTicking, maxPreloadChunks);
+                addAnchors(entries, safeAnchors, entityTicking, blockTicking, maxPreloadChunks);
             }
         }
 
@@ -376,6 +376,7 @@ public final class ChunkRecoveryPlan {
             Map<Key, Entry> entries,
             Set<Anchor> anchors,
             Set<Key> entityTicking,
+            Set<Key> blockTicking,
             int maxPreloadChunks) {
         for (Anchor anchor : anchors) {
             if (anchor == null || anchor.dimension() == null || anchor.dimension().isBlank()) {
@@ -384,7 +385,11 @@ public final class ChunkRecoveryPlan {
             Key key = new Key(anchor.dimension(), anchor.packedPosition());
             // Preserve whether this anchor was active or merely loaded at the checkpoint.
             int ticketLevel =
-                    entityTicking.contains(key) ? ENTITY_TICKING_TICKET_LEVEL : FULL_TICKET_LEVEL;
+                    entityTicking.contains(key)
+                            ? ENTITY_TICKING_TICKET_LEVEL
+                            : blockTicking.contains(key)
+                                    ? BLOCK_TICKING_TICKET_LEVEL
+                                    : FULL_TICKET_LEVEL;
             add(
                     entries,
                     anchor.dimension(),

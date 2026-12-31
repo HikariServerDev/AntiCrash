@@ -391,4 +391,24 @@ class AntiCrashConfigTest {
         assertTrue(config.loadedSafely());
         assertTrue(warnings.stream().anyMatch(message -> message.contains("所有者以外")));
     }
+
+    @Test
+    void literalPoliciesAndInlineCommentsPreserveSafety() throws Exception {
+        var path = temp.resolve("config.toml");
+        Files.writeString(
+                path,
+                "[checkpoint] # [time]\ninterval_seconds = 1_000\n[recovery] # ask\npolicy = 'ASK' # [manual]\nfidelity = 'STRICT'\nstart_command = '/ac #test'\n");
+        var cfg = AntiCrashConfig.load(path, w -> {});
+        assertTrue(cfg.loadedSafely(), cfg.loadError());
+        assertEquals("ASK", cfg.recovery.policy);
+        assertEquals("STRICT", cfg.recovery.fidelity);
+        assertEquals("/ac #test", cfg.recovery.startCommand);
+        assertEquals(1000, cfg.checkpoint.intervalSeconds);
+        for (String key : List.of("policy", "fidelity")) {
+            Files.writeString(path, "[recovery]\n" + key + " = 'typo'\n");
+            assertFalse(AntiCrashConfig.load(path, w -> {}).loadedSafely());
+            assertThrows(IOException.class, () -> cfg.reloadFrom(path, w -> {}));
+            assertEquals("STRICT", cfg.recovery.fidelity);
+        }
+    }
 }

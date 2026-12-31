@@ -182,6 +182,7 @@ class CheckpointStoreTest {
         commit(store, "cp-000002", "level.dat", "new-world");
         assertTrue(Files.exists(cp));
         store.unpin("cp-000001");
+        assertFalse(Files.exists(cp));
         store.retain();
         assertFalse(Files.exists(cp));
     }
@@ -804,5 +805,76 @@ class CheckpointStoreTest {
                         Files.getLastModifiedTime(worldFile).toMillis(),
                         Hashing.sha256(worldFile)));
         return store.commit(temporary, manifest);
+    }
+
+    @Test
+    void activeTimelineNeverFallsBackToAnAbandonedBranch() throws Exception {
+        var c = new AntiCrashConfig();
+        var store =
+                new CheckpointStore(
+                        temp.resolve("store"),
+                        c,
+                        new AntiCrashLogger(temp.resolve("log"), c.logging));
+        commit(store, "cp-000001", "level.dat", "base", null, 2);
+        commit(store, "cp-000002", "level.dat", "abandoned", "cp-000001", 2);
+        Path active = commit(store, "cp-000003", "level.dat", "branch", "cp-000001", 2);
+        Files.delete(active.resolve("READY"));
+        assertEquals(null, store.discoverLatestCandidate("cp-000003"));
+        assertEquals(null, store.discoverLatestCandidate("cp-000009"));
+    }
+
+    @Test
+    void unavailableMarkerCanBeVerifiedAgain() throws Exception {
+        var c = new AntiCrashConfig();
+        var store =
+                new CheckpointStore(
+                        temp.resolve("store"),
+                        c,
+                        new AntiCrashLogger(temp.resolve("log"), c.logging));
+        Path cp = commit(store, "cp-000001", "level.dat", "immutable");
+        Path ready = cp.resolve("READY");
+        byte[] original = Files.readAllBytes(ready);
+        Files.delete(ready);
+        assertThrows(IOException.class, () -> store.verifyForIncrementalReuse(cp));
+        Files.write(ready, original);
+        assertEquals("cp-000001", store.verifyForIncrementalReuse(cp).checkpointId);
+    }
+
+    @Test
+    void quarantineCanGrowBeyondALegacyCatalogWithoutLosingRecords() throws Exception {
+        var c = new AntiCrashConfig();
+        var log = new AntiCrashLogger(temp.resolve("log"), c.logging);
+        var root = Files.createDirectory(temp.resolve("store"));
+        var reasons = new java.util.HashMap<String, String>();
+        for (int i = 1; i <= 670; i++) reasons.put(String.format("cp-%06d", i), "あ".repeat(504));
+        AtomicFiles.writeJson(
+                root.resolve("quarantine.json"), java.util.Map.of("reasons", reasons));
+        var store = new CheckpointStore(root, c, log);
+        for (int i = 671; i <= 690; i++) store.quarantine("cp-000" + i, "あ".repeat(512));
+        var reloaded = new CheckpointStore(root, c, log);
+        assertTrue(reloaded.isQuarantined("cp-000001"));
+        assertTrue(reloaded.isQuarantined("cp-000690"));
+    }
+
+    @Test
+    void unlistedWorldFileCannotDisplaceTheLastCheckpoint() throws Exception {
+        var c = new AntiCrashConfig();
+        c.checkpoint.retentionCount = 1;
+        var store =
+                new CheckpointStore(
+                        temp.resolve("store"),
+                        c,
+                        new AntiCrashLogger(temp.resolve("log"), c.logging));
+        var parent = commit(store, "cp-000001", "level.dat", "good");
+        var out = store.createTempDirectory();
+        for (String name : List.of("runtime-capsule.json", "players.json", "fakeplayers.json"))
+            Files.copy(parent.resolve(name), out.resolve(name));
+        Files.writeString(
+                Files.createDirectory(out.resolve("world")).resolve("c.0.0.mcc"), "missing");
+        var manifest = new CheckpointManifest();
+        manifest.checkpointId = "cp-000002";
+        assertThrows(IOException.class, () -> store.commit(out, manifest));
+        assertTrue(Files.exists(parent.resolve("READY")));
+        assertFalse(Files.exists(out.resolve("READY")));
     }
 }

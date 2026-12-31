@@ -40,4 +40,25 @@ public final class VersionLevels {
         return player.level().getServer();
         //?}
     }
+
+    /** Teleporting real players also updates their client. Older void overloads need the
+     * same postcondition as releases where Vanilla reports a failure explicitly. */
+    public static void restorePosition(
+            ServerPlayer player,
+            ServerLevel world,
+            double x,
+            double y,
+            double z,
+            float yaw,
+            float pitch)
+            throws java.io.IOException {
+        //? if <=1.21.1 {
+        /*player.teleportTo(world, x, y, z, yaw, pitch);
+        *///?} else {
+        if (!player.teleportTo(world, x, y, z, java.util.Set.of(), yaw, pitch, false))
+            throw new java.io.IOException("Player teleport was refused");
+        //?}
+        if (level(player) != world || player.distanceToSqr(x, y, z) > 1.0E-8)
+            throw new java.io.IOException("Player teleport target was not reached");
+    }
 }

@@ -357,6 +357,7 @@ public final class CarpetIntegration {
 
         if (player.isPassenger()) {
             data.vehicleUuid = player.getVehicle().getStringUUID();
+            data.passengerIndex = player.getVehicle().getPassengers().indexOf(player);
             data.rootVehicleNbt = captureRootVehicle(player);
         }
         captureUseState(player, data);
@@ -427,6 +428,9 @@ public final class CarpetIntegration {
             summary.failed = summary.expected;
             return summary;
         }
+        // A passenger tree is serialized per rider, but must be spawned only once per recovery.
+        Map<UUID, Entity> restoredVehicles = new java.util.HashMap<>();
+        List<PendingRide> rides = new ArrayList<>();
         for (FakePlayerSnapshot data : snapshots) {
             try {
                 ServerPlayer player = find(server, data);
@@ -452,12 +456,51 @@ public final class CarpetIntegration {
                     throw new IllegalStateException(
                             "FakePlayer name does not match the checkpoint");
                 }
-                apply(server, player, data, config);
+                Entity vehicle = apply(server, player, data, config, restoredVehicles);
+                if (vehicle != null) {
+                    rides.add(new PendingRide(player, vehicle, data));
+                    continue;
+                }
                 summary.ready++;
                 logger.normalKey("fakeplayer.restored", data.name);
             } catch (Exception exception) {
                 summary.failed++;
                 logger.importantKey("fakeplayer.restore_failed", data.name, exception.getMessage());
+            }
+        }
+        // Keep player creation in checkpoint order. Only the final mounts depend on seat order.
+        rides.sort(
+                Comparator.comparingInt(ride ->
+                        ride.data.passengerIndex == null
+                                ? Integer.MAX_VALUE
+                                : ride.data.passengerIndex));
+        for (PendingRide ride : rides) {
+            try {
+                mount(ride.player, ride.vehicle);
+            } catch (Exception exception) {
+                ride.failure = exception;
+            }
+        }
+        Map<UUID, Integer> lastSeat = new java.util.HashMap<>();
+        for (PendingRide ride : rides) {
+            try {
+                if (ride.failure != null) throw ride.failure;
+                if (ride.player.getVehicle() != ride.vehicle
+                        || ride.vehicle.isRemoved()
+                        || !ride.vehicle.getStringUUID().equalsIgnoreCase(ride.data.vehicleUuid))
+                    throw new IOException("FakePlayer detached during recovery");
+                if (ride.data.passengerIndex != null) {
+                    int seat = ride.vehicle.getPassengers().indexOf(ride.player);
+                    Integer previous = lastSeat.put(ride.vehicle.getUUID(), seat);
+                    if (seat < 0 || (previous != null && seat <= previous))
+                        throw new IOException("FakePlayer passenger order changed");
+                }
+                summary.ready++;
+                logger.normalKey("fakeplayer.restored", ride.data.name);
+            } catch (Exception exception) {
+                summary.failed++;
+                logger.importantKey(
+                        "fakeplayer.restore_failed", ride.data.name, exception.getMessage());
             }
         }
         return summary;
@@ -650,11 +693,25 @@ public final class CarpetIntegration {
         return contract.withFailureHandler(arguments);
     }
 
-    private static void apply(
+    private static final class PendingRide {
+        final ServerPlayer player;
+        final Entity vehicle;
+        final FakePlayerSnapshot data;
+        Exception failure;
+
+        PendingRide(ServerPlayer player, Entity vehicle, FakePlayerSnapshot data) {
+            this.player = player;
+            this.vehicle = vehicle;
+            this.data = data;
+        }
+    }
+
+    private static Entity apply(
             MinecraftServer server,
             ServerPlayer player,
             FakePlayerSnapshot data,
-            AntiCrashConfig config)
+            AntiCrashConfig config,
+            Map<UUID, Entity> restoredVehicles)
             throws IOException {
         //? if >=1.21.2 {
         // Validate new input state before teleport, vehicle changes, or inventory mutation.
@@ -723,7 +780,14 @@ public final class CarpetIntegration {
                 throw new IOException("Invalid FakePlayer vehicle UUID", exception);
             }
             if (data.rootVehicleNbt != null) {
-                vehicle = restoreRootVehicle(server, world, player, data.rootVehicleNbt, vehicleId);
+                vehicle =
+                        restoreRootVehicle(
+                                server,
+                                world,
+                                player,
+                                data.rootVehicleNbt,
+                                vehicleId,
+                                restoredVehicles);
             } else {
                 // A snapshot from before the vehicle was captured: whatever the player data held.
 
@@ -737,7 +801,7 @@ public final class CarpetIntegration {
         } else if (player.isPassenger()) {
             // Not riding at the checkpoint: the vehicle the player data put it on is from another
             // time.
-            discardStaleVehicle(player);
+            discardStaleVehicle(player, restoredVehicles);
         }
         if (config.fakePlayer.snapshot.position
                 || config.fakePlayer.snapshot.rotation
@@ -752,15 +816,9 @@ public final class CarpetIntegration {
                                     ? data.pitch
                                     : player.getViewXRot(0);
 
-            //? if <=1.21.1 {
-            /*if (config.fakePlayer.snapshot.dimension && VersionLevels.level(player) != world)
-                player.teleportTo(world, x, y, z, yaw, pitch);
-            else {
-            *///?} else {
             if (config.fakePlayer.snapshot.dimension && VersionLevels.level(player) != world)
-                player.teleportTo(world, x, y, z, Set.of(), yaw, pitch, false);
+                VersionLevels.restorePosition(player, world, x, y, z, yaw, pitch);
             else {
-            //?}
                 //? if <=1.21.4 {
                 /*player.absMoveTo(x, y, z, yaw, pitch);
                 *///?} else {
@@ -807,7 +865,6 @@ public final class CarpetIntegration {
         }
         //?}
 
-        if (config.fakePlayer.snapshot.health) player.setHealth(data.health);
         if (config.fakePlayer.snapshot.hunger) {
             player.getFoodData().setFoodLevel(data.hunger);
 
@@ -825,6 +882,7 @@ public final class CarpetIntegration {
 
             for (MobEffectInstance effect : effects) player.addEffect(effect);
         }
+        if (config.fakePlayer.snapshot.health) player.setHealth(data.health);
         restoreUseState(player, data);
         if (data.actionPackState != null)
             ActionPackStateCodec.restore(
@@ -856,7 +914,11 @@ public final class CarpetIntegration {
                                     config.fakePlayer.snapshot.actionInternalTiming,
                                     config.fakePlayer.snapshot.itemUseCooldown,
                                     config.fakePlayer.snapshot.blockBreakProgress));
-        if (vehicle != null) {
+        return vehicle;
+    }
+
+    private static void mount(ServerPlayer player, Entity vehicle) throws IOException {
+        if (player.getVehicle() != vehicle) {
             //? if <=1.21.8 {
             /*if (VersionLevels.level(vehicle) != VersionLevels.level(player)
                     || !player.startRiding(vehicle, true))
@@ -891,11 +953,12 @@ public final class CarpetIntegration {
     }
 
     /** Removes the vehicle (and its non-player passengers) the player currently rides. */
-    private static void discardStaleVehicle(ServerPlayer player) {
+    private static void discardStaleVehicle(
+            ServerPlayer player, Map<UUID, Entity> restoredVehicles) {
         Entity root = player.getRootVehicle();
 
         player.stopRiding();
-        if (root == null || root == player) return;
+        if (root == null || root == player || restoredVehicles.containsKey(root.getUUID())) return;
 
         for (Entity entity : root.getPassengersAndSelf().toList()) {
             if (!(entity instanceof Player)) entity.discard();
@@ -924,7 +987,8 @@ public final class CarpetIntegration {
             ServerLevel world,
             ServerPlayer player,
             String encoded,
-            UUID vehicleId)
+            UUID vehicleId,
+            Map<UUID, Entity> restoredVehicles)
             throws IOException {
         CompoundTag nbt = NbtCodec.decodeCompound(encoded);
 
@@ -933,7 +997,16 @@ public final class CarpetIntegration {
         if (!uuids.contains(vehicleId))
             throw new IOException("FakePlayer vehicle snapshot does not contain the vehicle");
 
-        if (player.isPassenger()) discardStaleVehicle(player);
+        Entity shared = restoredVehicles.get(vehicleId);
+        if (shared != null) {
+            if (world.getEntity(vehicleId) != shared
+                    || !restoredVehicles.keySet().containsAll(uuids))
+                throw new IOException("Inconsistent shared FakePlayer vehicle");
+            return shared;
+        }
+        if (!java.util.Collections.disjoint(uuids, restoredVehicles.keySet()))
+            throw new IOException("Overlapping FakePlayer vehicle trees");
+        if (player.isPassenger()) discardStaleVehicle(player, restoredVehicles);
         for (UUID uuid : uuids)
             for (ServerLevel candidate : server.getAllLevels()) {
                 Entity existing = candidate.getEntity(uuid);
@@ -965,9 +1038,12 @@ public final class CarpetIntegration {
         if (root == null) throw new IOException("FakePlayer vehicle could not be loaded");
 
         for (Entity entity : root.getPassengersAndSelf().toList()) {
-            if (vehicleId.equals(entity.getUUID())) return entity;
+            if (!(entity instanceof Player)) restoredVehicles.put(entity.getUUID(), entity);
         }
-        throw new IOException("FakePlayer vehicle was not created from its snapshot");
+        Entity vehicle = restoredVehicles.get(vehicleId);
+        if (vehicle == null)
+            throw new IOException("FakePlayer vehicle was not created from its snapshot");
+        return vehicle;
     }
 
     //? if <=1.21.10 {

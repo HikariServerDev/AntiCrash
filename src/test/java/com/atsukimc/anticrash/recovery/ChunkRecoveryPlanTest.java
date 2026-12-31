@@ -484,4 +484,27 @@ class ChunkRecoveryPlanTest {
         row.source = "test";
         return row;
     }
+
+    @Test
+    void blockEventAnchorsPreserveBlockTickingInEveryMode() {
+        var capsule = new RuntimeCapsule();
+        var chunks = new ChunkStateSnapshot();
+        chunks.dimension = "minecraft:overworld";
+        chunks.loadedChunks.add(0L);
+        chunks.fullChunks.add(0L);
+        chunks.blockTickingChunks.add(0L);
+        capsule.chunks.add(chunks);
+        for (var mode : ChunkRecoveryPlan.PreloadMode.values()) {
+            var selected =
+                    ChunkRecoveryPlan.select(
+                            capsule,
+                            mode,
+                            Set.of(new ChunkRecoveryPlan.Anchor(chunks.dimension, 0L)),
+                            16);
+            assertEquals(
+                    ChunkRecoveryPlan.BLOCK_TICKING_TICKET_LEVEL,
+                    selected.entries().get(0).ticketLevel(),
+                    mode.name());
+        }
+    }
 }

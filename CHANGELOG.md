@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.2 — checkpoint and recovery fixes
+
+- Keep recovery on the active timeline, stop fallback at the world swap and reject a corrupt checkpoint even when force start is enabled.
+- Recheck STRICT recovery at the first tick, admit required players after world preparation, and apply the same readiness checks to automatic starts.
+- Track external region files, restore scheduled tick deadlines and preserve block-ticking anchors. Retry transient read failures on the next verification and defer retention of pinned generations.
+- Take a fresh checkpoint at clean shutdown within the configured deadline. Keep cleanup failures separate from commit failures.
+- Remember which real-player fields were saved, restore effects before health, check teleport results and reuse shared FakePlayer vehicles. Enforce frozen menu and drop permissions.
+- Handle TOML comments and literal strings, report incomplete journal entries and propagate child failures when Supervisor exhausts its retries.
+- Continue using manifest v5. Older player snapshots lack selection metadata, so ambiguous empty or zero values are skipped.
+
 ## 1.2.1 — world time and safe recovery
 
 - Check world time and recorded End exit portal coordinates before sealing, before exchanging world directories and before game ticks resume.

@@ -2,6 +2,7 @@ package com.atsukimc.anticrash.mixin;
 
 import com.atsukimc.anticrash.AntiCrashController;
 import com.atsukimc.anticrash.AntiCrashMod;
+import com.atsukimc.anticrash.network.RecoveryInteractions;
 import com.atsukimc.anticrash.command.RecoveryCommandPolicy;
 import com.atsukimc.anticrash.util.VersionLevels;
 
@@ -394,7 +395,16 @@ public abstract class ServerPlayNetworkHandlerMixin {
                 if (Thread.currentThread() != VersionLevels.server(player).getRunningThread())
                     return;
 
-                refused = VersionLevels.level(player).getBlockEntity(pos) != null;
+                var level = VersionLevels.level(player);
+                // Workstations can open a menu without a block entity. Ender chests
+                // create their menu in the use handler instead of exposing a provider.
+                refused =
+                        !level.hasChunkAt(pos)
+                                || level.getBlockState(pos).getMenuProvider(level, pos) != null
+                                || level.getBlockState(pos).getBlock()
+                                        instanceof net.minecraft.world.level.block.EnderChestBlock
+                                || level.getBlockEntity(pos)
+                                        instanceof net.minecraft.world.Container;
             }
             if (refused) {
                 info.cancel();
@@ -574,17 +584,32 @@ public abstract class ServerPlayNetworkHandlerMixin {
     //?}
 
         //? if <=1.21.4 {
-        /*boolean drop = packet.getClickType() == ClickType.THROW;
+        /*var action = packet.getClickType();
+        boolean drop =
+                RecoveryInteractions.dropsItem(
+                        action == ClickType.THROW,
+                        action == ClickType.PICKUP || action == ClickType.QUICK_MOVE,
+                        packet.getSlotNum());
         *///?} else if <=1.21.11 {
-        /*boolean drop = packet.clickType() == ClickType.THROW;
+        /*var action = packet.clickType();
+        boolean drop =
+                RecoveryInteractions.dropsItem(
+                        action == ClickType.THROW,
+                        action == ClickType.PICKUP || action == ClickType.QUICK_MOVE,
+                        packet.slotNum());
         *///?} else {
-        boolean drop = packet.containerInput() == ContainerInput.THROW;
+        var action = packet.containerInput();
+        boolean drop =
+                RecoveryInteractions.dropsItem(
+                        action == ContainerInput.THROW,
+                        action == ContainerInput.PICKUP || action == ContainerInput.QUICK_MOVE,
+                        packet.slotNum());
         //?}
 
         if (anticrash$frozen()) {
             var lock = anticrash$controller().config().recovery.lock;
 
-            if ((drop && !lock.allowItemDrop) || (!drop && !lock.allowContainerInteraction)) {
+            if (!RecoveryInteractions.allowClick(lock, drop)) {
                 info.cancel();
 
                 anticrash$resyncInventory();

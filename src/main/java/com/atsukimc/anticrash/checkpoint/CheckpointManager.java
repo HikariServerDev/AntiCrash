@@ -122,7 +122,8 @@ public final class CheckpointManager {
     private final LogicalDeltaEngine logicalDeltaEngine;
     private final CheckpointFailureGate failureGate = new CheckpointFailureGate();
     private volatile String activePhase = "IDLE";
-    private String pinnedParentId;
+    private final java.util.concurrent.atomic.AtomicReference<String> pinnedParentId =
+            new java.util.concurrent.atomic.AtomicReference<>();
     private CompletableFuture<Void> rollingDrain;
     private final CheckpointMirror checkpointMirror;
     private final RollingBudgetController rollingBudget;
@@ -415,7 +416,7 @@ public final class CheckpointManager {
      * the server alive until {@link #isCapturing()} becomes false.
      */
     public boolean captureFinal(MinecraftServer server) {
-        if (failureGate.suspended()) return true; // shutdown never retries an OOM/invalid parent
+        if (failureGate.suspended()) return false; // shutdown never retries an OOM/invalid parent
         if (!config.checkpoint.enabled || !config.checkpoint.createOnCleanShutdown) {
             return true;
         }
@@ -679,8 +680,8 @@ public final class CheckpointManager {
                                             previousId);
             String timelineParent = internal.recoveryState().activeCheckpointId;
             if (generationPlan.sourceCheckpointId() != null) {
-                pinnedParentId = generationPlan.sourceCheckpointId();
-                store.pin(pinnedParentId);
+                store.pin(generationPlan.sourceCheckpointId());
+                pinnedParentId.set(generationPlan.sourceCheckpointId());
             }
 
             pendingBarrier =
@@ -1217,10 +1218,8 @@ public final class CheckpointManager {
     }
 
     private void releaseParentPin() {
-        if (pinnedParentId != null) {
-            store.unpin(pinnedParentId);
-            pinnedParentId = null;
-        }
+        String id = pinnedParentId.getAndSet(null);
+        if (id != null) store.unpin(id);
     }
 
     public String engineIncidentStatus(String language) {
@@ -1591,6 +1590,9 @@ public final class CheckpointManager {
             ensureNotCancelled();
             context.timing.begin("finalize.ready_commit");
             context.timing.begin("commit");
+            // The finalizer no longer reads the parent. Release it here so retention can
+            // delete it and refresh hard-link metadata without doing I/O on the tick thread.
+            releaseParentPin();
             Path committed = store.commit(temporary, manifest);
             context.timing.end("commit");
             context.timing.end("finalize.ready_commit");

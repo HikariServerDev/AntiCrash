@@ -391,4 +391,34 @@ class LogicalDeltaMaterializerTest {
 
         }
     }
+
+    @Test
+    void tracksExternalChunkThroughGrowthReplacementAndShrink() throws Exception {
+        Path parent = Files.createDirectory(temp.resolve("empty"));
+        int i = 0;
+        for (int size : new int[] {1200000, 1300000, 128}) {
+            var tag = new CompoundTag();
+            byte[] bytes = new byte[size];
+            new java.util.Random(++i).nextBytes(bytes);
+            tag.putByteArray("test", bytes);
+            var chunk = new LogicalChunkDelta();
+            chunk.dimension = "minecraft:overworld";
+            chunk.payloadBase64 = NbtCodec.encode(tag);
+            var delta = new LogicalDelta();
+            delta.exact = true;
+            delta.addChunk(chunk);
+            Path output = temp.resolve("copy" + i);
+            var view = LogicalDeltaMaterializer.materialize(parent, output, Map.of(), delta);
+            Path external = overworld(output).resolve("region/c.0.0.mcc");
+            assertEquals(size > 1000000, Files.exists(external));
+            assertEquals(view.files.size(), view.changedFiles + view.reusedFiles);
+            assertEquals(size > 1000000 ? 2 : 1, view.files.size());
+            for (var file : view.files)
+                assertEquals(
+                        com.atsukimc.anticrash.util.Hashing.sha256(output.resolve(file.path)),
+                        file.sha256,
+                        file.path);
+            parent = output;
+        }
+    }
 }

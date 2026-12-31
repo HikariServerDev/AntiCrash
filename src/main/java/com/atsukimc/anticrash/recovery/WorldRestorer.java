@@ -128,13 +128,27 @@ public final class WorldRestorer {
             VanillaFileSnapshot.restore(checkpoint, stage.resolve("world"), config, manifest);
             validateTree(stage.resolve("world"));
             SavedWorldState.verifyStaged(checkpoint, stage.resolve("world"), manifest);
-            commitStagedWorld(
-                    stage, stage.resolve("world"), liveWorld, checkpoint.getFileName().toString());
+            try {
+                commitStagedWorld(
+                        stage,
+                        stage.resolve("world"),
+                        liveWorld,
+                        checkpoint.getFileName().toString());
+            } catch (IOException failure) {
+                throw new WorldCommitFailure(failure);
+            }
             logger.importantKey("restore.world_files", checkpoint.getFileName());
         } finally {
             cleanupStage(stage);
         }
         return manifest;
+    }
+
+    /** The restore transaction owns recovery once the first live-world move is attempted. */
+    public static final class WorldCommitFailure extends IOException {
+        public WorldCommitFailure(IOException cause) {
+            super("World replacement failed", cause);
+        }
     }
 
     public void restoreCrashRaw(Path raw, Path liveWorld) throws IOException {

@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import com.atsukimc.anticrash.integration.carpet.TickSpeedSnapshot;
 import com.atsukimc.anticrash.util.AtomicFiles;
 
+import net.minecraft.world.ticks.PendingTickFixture;
+
 import org.junit.jupiter.api.Test;
 
 class ScheduledTickSnapshotTest {
@@ -90,5 +92,29 @@ class ScheduledTickSnapshotTest {
         assertThrows(
                 IllegalStateException.class,
                 () -> RuntimeCapsuleManager.normalizeNextTickOrderValue(0L, Long.MAX_VALUE));
+    }
+
+    @Test
+    void pendingVanillaTickCannotReplaceTheRestoredDeadlineOrOrder() {
+        var pos = net.minecraft.core.BlockPos.ZERO;
+        var priority = net.minecraft.world.ticks.TickPriority.NORMAL;
+        var queue = PendingTickFixture.queue();
+        RuntimeCapsuleManager.clearForReplacement(queue, 100, true);
+        queue.schedule(
+                new net.minecraft.world.ticks.ScheduledTick<>("test", pos, 105, priority, 42));
+        queue.unpack(200);
+        assertEquals(1, queue.count());
+        assertEquals(105, queue.peek().triggerTick());
+        assertEquals(42, queue.peek().subTickOrder());
+        RuntimeCapsuleManager.clearForReplacement(queue, 201, false);
+        assertEquals(0, queue.count());
+    }
+
+    @Test
+    void emptyLiveSnapshotLeavesDormantTicksForVanillaActivation() {
+        var queue = PendingTickFixture.queue();
+        RuntimeCapsuleManager.clearForReplacement(queue, 100, false);
+        queue.unpack(200);
+        assertEquals(205, queue.peek().triggerTick());
     }
 }

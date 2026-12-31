@@ -178,4 +178,19 @@ class TransactionJournalTest {
         assertNull(summary.playerUuid);
         assertNull(summary.nbt);
     }
+
+    @Test
+    void missingFieldsCannotSilentlyClearWarnings() throws Exception {
+        Files.writeString(
+                temp.resolve("transactions-incomplete.jsonl"),
+                """
+                {"transactionId":"t2"}
+                {"formatVersion":1,"transactionId":"t3","checkpointId":"cp-000001","reconciliationStatus":null}
+                {"formatVersion":1,"transactionId":"t4","checkpointId":"cp-000001"}
+                {"formatVersion":1,"transactionId":"t5","checkpointId":"cp-000001","reconciliationStatus":"RESOLVED"}
+                """);
+        var scan = TransactionJournal.scanUnresolved(temp, "cp-000001");
+        assertEquals(3, scan.malformed());
+        assertEquals(0, scan.unresolved());
+    }
 }

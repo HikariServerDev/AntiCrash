@@ -162,6 +162,7 @@ class SupervisorMainTest {
         assertTrue(output.contains("abnormal exit detected"));
         assertTrue(output.contains("short-failure retry limit reached"));
         assertTrue(output.contains("launch=2"));
+        assertEquals(23, supervisor.exitValue());
     }
 
     @Test
@@ -266,5 +267,17 @@ class SupervisorMainTest {
         } finally {
             if (process.isAlive()) process.destroyForcibly();
         }
+    }
+
+    @Test
+    void normalizesAllJvmFlagsWithoutChangingApplicationArguments() {
+        String on = "-XX:+ExitOnOutOfMemoryError", off = "-XX:-ExitOnOutOfMemoryError";
+        assertEquals(
+                List.of("java", on, "-jar", "server.jar", off),
+                SupervisorMain.hardenedCommand(
+                        List.of("java", on, off, "-jar", "server.jar", off)));
+        assertEquals(
+                List.of("java", on, "-cp", "libs", "Main", off),
+                SupervisorMain.hardenedCommand(List.of("java", "-cp", "libs", "Main", off)));
     }
 }
