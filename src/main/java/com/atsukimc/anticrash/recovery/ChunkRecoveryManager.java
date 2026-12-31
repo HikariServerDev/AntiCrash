@@ -90,6 +90,7 @@ public final class ChunkRecoveryManager {
     private long progressSignature;
     private boolean limitExceeded;
     private String blockingReason;
+    private int releaseFailures;
     private boolean strict;
 
     public ChunkRecoveryManager(AntiCrashConfig config, AntiCrashLogger logger) {
@@ -117,6 +118,7 @@ public final class ChunkRecoveryManager {
         releaseCountdown = 0;
         limitExceeded = false;
         blockingReason = null;
+        releaseFailures = 0;
         heapGuard = new HeapGuard(MIN_HEAP_HEADROOM_BYTES);
         lowMemoryReported = false;
         strict = "STRICT".equalsIgnoreCase(config.recovery.fidelity);
@@ -601,7 +603,7 @@ public final class ChunkRecoveryManager {
     }
 
     public boolean isReady() {
-        return isComplete() && failed == 0 && ready == expected;
+        return isComplete() && failed == 0 && ready == expected && releaseFailures == 0;
     }
 
     public int expected() {
@@ -647,21 +649,7 @@ public final class ChunkRecoveryManager {
         recoveryWorlds.clear();
         preparing = false;
         releaseCountdown = 0;
-        boolean releaseOutOfMemory = false;
-        for (Ticket ticket : tickets) {
-            try {
-                if (!releaseTicket(ticket, true)) releaseOutOfMemory = true;
-            } catch (OutOfMemoryError error) {
-                // Keep attempting the remaining removals; the caller will fail fast after the
-                // temporary references have been cleared.
-                releaseOutOfMemory = true;
-            } catch (Exception exception) {
-                logger.verboseKey(
-                        "chunk.ticket_release_failed", ticket.pos, exception.getMessage());
-            }
-        }
-        tickets.clear();
-        if (releaseOutOfMemory) terminateAfterOutOfMemory(MEMORY_FAILURE);
+        releaseTickets(true);
     }
 
     public void armRelease() {
@@ -678,20 +666,27 @@ public final class ChunkRecoveryManager {
     public void tick(MinecraftServer server) {
         if (tickets.isEmpty() || releaseCountdown <= 0) return;
         if (--releaseCountdown > 0) return;
-        boolean releaseOutOfMemory = false;
+        releaseTickets(false);
+        if (releaseFailures == 0) logger.normalKey("chunk.tickets_released");
+    }
+
+    private void releaseTickets(boolean undoForcedState) {
+        boolean oom = false;
         for (Ticket ticket : tickets) {
             try {
-                if (!releaseTicket(ticket, false)) releaseOutOfMemory = true;
+                if (!releaseTicket(ticket, undoForcedState)) releaseFailures++;
             } catch (OutOfMemoryError error) {
-                releaseOutOfMemory = true;
-            } catch (Exception exception) {
-                logger.verboseKey(
-                        "chunk.ticket_release_failed", ticket.pos, exception.getMessage());
+                oom = true;
             }
         }
         tickets.clear();
-        if (releaseOutOfMemory) terminateAfterOutOfMemory(MEMORY_FAILURE);
-        logger.normalKey("chunk.tickets_released");
+        if (oom) terminateAfterOutOfMemory(MEMORY_FAILURE);
+        if (releaseFailures > 0)
+            blockingReason = "Recovery ticket release failures: " + releaseFailures;
+    }
+
+    public boolean releaseFailed() {
+        return releaseFailures != 0;
     }
 
     private boolean releaseTicket(Ticket ticket, boolean undoForcedState) {
@@ -716,7 +711,7 @@ public final class ChunkRecoveryManager {
         } catch (OutOfMemoryError error) {
             throw error;
         } catch (Exception exception) {
-            logger.verboseKey("chunk.ticket_release_failed", ticket.pos, exception.getMessage());
+            logger.importantKey("chunk.ticket_release_failed", ticket.pos, exception.getMessage());
             return false;
         }
     }
