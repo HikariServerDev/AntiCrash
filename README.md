@@ -1,6 +1,6 @@
 # AntiCrash
 
-**Minecraft Fabric server mod** · AtsukiMC · **v1.2.1** · **LGPL-3.0-only**
+**Minecraft Fabric server mod** · AtsukiMC · **v1.2.2** · **LGPL-3.0-only**
 
 [Read this in Japanese](README-ja.md)
 
@@ -12,12 +12,12 @@ Recovery coverage varies by Minecraft version and installed mods. `OPTIMIZED` us
 
 ### Installation
 
-Download the JAR for the exact Minecraft version from [Release 1.2.1](https://github.com/HikariServerDev/AntiCrash/releases/tag/1.2.1). Install the Mod on the server; clients can join with a Vanilla client. Fabric API is optional. Install a compatible Carpet version for FakePlayer integration.
+Download the JAR for the exact Minecraft version from [Release 1.2.2](https://github.com/HikariServerDev/AntiCrash/releases/tag/1.2.2). Install the Mod on the server; clients can join with a Vanilla client. Fabric API is optional. Install a compatible Carpet version for FakePlayer integration.
 
 | Component | File name | Location |
 | --- | --- | --- |
-| Mod | `AntiCrash-1.2.1+mc<VERSION>.jar` | Server `mods/` folder |
-| Supervisor (optional) | `AntiCrash-Supervisor-1.2.1+mc<VERSION>.jar` | Server directory, outside `mods/` |
+| Mod | `AntiCrash-1.2.2+mc<VERSION>.jar` | Server `mods/` folder |
+| Supervisor (optional) | `AntiCrash-Supervisor-1.2.2+mc<VERSION>.jar` | Server directory, outside `mods/` |
 
 ### Supported versions
 
@@ -63,9 +63,11 @@ With the default `LOGICAL_DELTA` engine, an administrator must run `/ac checkpoi
 
 By default, `/ac start` requires permission level 0 and other commands require level 4.
 
-### Upgrading to 1.2.1
+### Upgrading to 1.2.2
 
-New checkpoints use manifest v5. **AntiCrash 1.2.0 and earlier cannot restore v5 checkpoints.** Version 1.2.1 also reads earlier formats. If a checkpoint lacks an End exit portal observation, `OPTIMIZED` reports `UNRECORDED`.
+AntiCrash restores a real player field only if the checkpoint recorded it and the current configuration enables it. Older snapshots lack field selection metadata. For these snapshots, AntiCrash skips ambiguous values such as zero experience or an empty inventory to avoid overwriting live data.
+
+New checkpoints use manifest v5. **AntiCrash 1.2.0 and earlier cannot restore v5 checkpoints.** Version 1.2.2 also reads earlier formats. If a checkpoint lacks an End exit portal observation, `OPTIMIZED` reports `UNRECORDED`.
 
 On Minecraft 26.x, AntiCrash also checks each world clock's ticks, fractional progress, rate and pause state. The default settings use `PORTABLE_GENERATION` to include clock data, which can increase disk I/O. Player data, statistics and advancement files are restored only for the stores enabled under `[player_snapshot.vanilla_files]`.
 
@@ -74,7 +76,7 @@ On Minecraft 26.x, AntiCrash also checks each world clock's ticks, fractional pr
 The optional Supervisor monitors Minecraft and can restart it in the same console after a crash or controlled restart. Start it with the server command after `--`; for example:
 
 ```sh
-java -jar AntiCrash-Supervisor-1.2.1+mc1.18.2.jar --workdir /path/to/server -- java -jar fabric-server-launch.jar nogui
+java -jar AntiCrash-Supervisor-1.2.2+mc1.18.2.jar --workdir /path/to/server -- java -jar fabric-server-launch.jar nogui
 ```
 
 The license is GNU Lesser General Public License v3.0 only (LGPL-3.0-only).
@@ -193,8 +195,8 @@ Permission levels range from `0` (everyone) to `4` (server operator level 4).
 | --- | --- | --- |
 | `recovery.policy` | `"AUTO"` | Recovery policy: `AUTO`, `ASK`, or `MANUAL`. |
 | `recovery.fidelity` | `"OPTIMIZED"` | Validation mode: `OPTIMIZED` or `STRICT`. |
-| `recovery.freeze_after_restore` | `true` | Keeps game time paused after restoration while preparation runs. |
-| `recovery.require_manual_start` | `true` | Requires `/ac start` after recovery preparation. |
+| `recovery.freeze_after_restore` | `true` | Compatibility setting. Game ticks always pause during preparation. |
+| `recovery.require_manual_start` | `true` | Requires `/ac start` even if `freeze_after_restore` is false. Set to false for automatic start after validation. |
 | `recovery.start_command` | `"/ac start"` | Text shown to players as the resume command. The registered command remains `/ac start`. |
 | `recovery.restore_latest_valid_checkpoint` | `true` | Restores the newest checkpoint that passes validation. |
 | `recovery.allow_restore_older_checkpoint` | `true` | Allows recovery to select an older valid checkpoint. |
