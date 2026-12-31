@@ -91,4 +91,38 @@ class ScheduledTickSnapshotTest {
                 IllegalStateException.class,
                 () -> RuntimeCapsuleManager.normalizeNextTickOrderValue(0L, Long.MAX_VALUE));
     }
+
+    @Test
+    void pendingVanillaTickCannotReplaceTheRestoredDeadlineOrOrder() {
+        var pos = net.minecraft.core.BlockPos.ZERO;
+        var priority = net.minecraft.world.ticks.TickPriority.NORMAL;
+        var queue =
+                new net.minecraft.world.ticks.LevelChunkTicks<>(
+                        java.util.List.of(
+                                new net.minecraft.world.ticks.SavedTick<>(
+                                        "test", pos, 5, priority)));
+        RuntimeCapsuleManager.clearForReplacement(queue, 100, true);
+        queue.schedule(
+                new net.minecraft.world.ticks.ScheduledTick<>("test", pos, 105, priority, 42));
+        queue.unpack(200);
+        assertEquals(1, queue.count());
+        assertEquals(105, queue.peek().triggerTick());
+        assertEquals(42, queue.peek().subTickOrder());
+        RuntimeCapsuleManager.clearForReplacement(queue, 201, false);
+        assertEquals(0, queue.count());
+    }
+
+    @Test
+    void emptyLiveSnapshotLeavesDormantTicksForVanillaActivation() {
+        var pending =
+                new net.minecraft.world.ticks.SavedTick<>(
+                        "test",
+                        net.minecraft.core.BlockPos.ZERO,
+                        5,
+                        net.minecraft.world.ticks.TickPriority.NORMAL);
+        var queue = new net.minecraft.world.ticks.LevelChunkTicks<>(java.util.List.of(pending));
+        RuntimeCapsuleManager.clearForReplacement(queue, 100, false);
+        queue.unpack(200);
+        assertEquals(205, queue.peek().triggerTick());
+    }
 }
