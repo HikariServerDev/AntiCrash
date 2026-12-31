@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import com.atsukimc.anticrash.integration.carpet.TickSpeedSnapshot;
 import com.atsukimc.anticrash.util.AtomicFiles;
 
+import net.minecraft.world.ticks.PendingTickFixture;
+
 import org.junit.jupiter.api.Test;
 
 class ScheduledTickSnapshotTest {
@@ -96,11 +98,7 @@ class ScheduledTickSnapshotTest {
     void pendingVanillaTickCannotReplaceTheRestoredDeadlineOrOrder() {
         var pos = net.minecraft.core.BlockPos.ZERO;
         var priority = net.minecraft.world.ticks.TickPriority.NORMAL;
-        var queue =
-                new net.minecraft.world.ticks.LevelChunkTicks<>(
-                        java.util.List.of(
-                                new net.minecraft.world.ticks.SavedTick<>(
-                                        "test", pos, 5, priority)));
+        var queue = PendingTickFixture.queue();
         RuntimeCapsuleManager.clearForReplacement(queue, 100, true);
         queue.schedule(
                 new net.minecraft.world.ticks.ScheduledTick<>("test", pos, 105, priority, 42));
@@ -114,13 +112,7 @@ class ScheduledTickSnapshotTest {
 
     @Test
     void emptyLiveSnapshotLeavesDormantTicksForVanillaActivation() {
-        var pending =
-                new net.minecraft.world.ticks.SavedTick<>(
-                        "test",
-                        net.minecraft.core.BlockPos.ZERO,
-                        5,
-                        net.minecraft.world.ticks.TickPriority.NORMAL);
-        var queue = new net.minecraft.world.ticks.LevelChunkTicks<>(java.util.List.of(pending));
+        var queue = PendingTickFixture.queue();
         RuntimeCapsuleManager.clearForReplacement(queue, 100, false);
         queue.unpack(200);
         assertEquals(205, queue.peek().triggerTick());
