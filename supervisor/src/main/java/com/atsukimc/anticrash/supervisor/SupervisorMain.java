@@ -165,6 +165,7 @@ public final class SupervisorMain {
                                             + exitCode
                                             + "; short-failure retry limit reached at launch="
                                             + launchSequence));
+                    System.exit(exitCode);
                 }
                 return;
             }
@@ -257,13 +258,43 @@ public final class SupervisorMain {
         if (!(executableName.equals("java") || executableName.equals("java.exe")))
             return List.copyOf(command);
         ArrayList<String> hardened = new ArrayList<>(command);
+        boolean found = false;
         for (int index = 1; index < hardened.size(); index++) {
-            if (DISABLE_EXIT_ON_OOM.equals(hardened.get(index))) {
-                hardened.set(index, EXIT_ON_OOM);
-                return List.copyOf(hardened);
+            String arg = hardened.get(index);
+            if (!arg.startsWith("-")
+                    || arg.equals("-jar")
+                    || arg.equals("-m")
+                    || arg.equals("--module")
+                    || arg.startsWith("--module=")) break;
+            if (List.of(
+                            "-cp",
+                            "-classpath",
+                            "--class-path",
+                            "-p",
+                            "--module-path",
+                            "--add-opens",
+                            "--add-exports",
+                            "--add-reads",
+                            "--add-modules",
+                            "--limit-modules",
+                            "--patch-module",
+                            "--upgrade-module-path",
+                            "--source",
+                            "--enable-native-access")
+                    .contains(arg)) {
+                index++;
+                continue;
             }
-            if (EXIT_ON_OOM.equals(hardened.get(index))) return List.copyOf(hardened);
+            if (DISABLE_EXIT_ON_OOM.equals(arg) || EXIT_ON_OOM.equals(arg)) {
+                if (found) {
+                    hardened.remove(index--);
+                } else {
+                    hardened.set(index, EXIT_ON_OOM);
+                    found = true;
+                }
+            }
         }
+        if (found) return List.copyOf(hardened);
         hardened.add(1, EXIT_ON_OOM);
         return List.copyOf(hardened);
     }
