@@ -3,6 +3,8 @@ package com.atsukimc.anticrash;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.atsukimc.anticrash.command.AntiCrashCommand;
+import com.atsukimc.anticrash.runtime.EquivalenceCategory;
+import com.atsukimc.anticrash.runtime.RecoveryEquivalenceReport;
 import com.atsukimc.anticrash.config.AntiCrashConfig;
 import com.atsukimc.anticrash.core.*;
 import com.atsukimc.anticrash.recovery.PreWorldDecisionInput;
@@ -245,6 +247,103 @@ class ControllerRecoveryScenariosTest {
             assertTrue(c.isWorldFrozen());
             set(chunks, "ready", 654);
             assertTrue(c.requestStart(false));
+        } finally {
+            c.onShutdownCompleted();
+        }
+    }
+
+    @Test
+    void forceNeverOverridesAnIntegrityFailureEvenAfterFileRestore() throws Exception {
+        var c = open();
+        try {
+            set(c, "worldRestored", true);
+            c.config().recovery.allowStartWithFailedValidation = true;
+            var fail =
+                    AntiCrashController.class.getDeclaredMethod(
+                            "failRecoverySetup", Exception.class);
+            fail.setAccessible(true);
+            fail.invoke(c, new java.io.IOException("digest mismatch"));
+            assertEquals(AntiCrashState.RECOVERY_FAILED, states(c).get());
+            assertFalse(c.requestStart(true));
+            assertTrue(c.isWorldFrozen());
+        } finally {
+            c.onShutdownCompleted();
+        }
+    }
+
+    @Test
+    void strictDiagnosticsDoNotAttachAContractToManualFreeze() throws Exception {
+        var c = open();
+        try {
+            c.config().recovery.fidelity = "STRICT";
+            states(c).set(AntiCrashState.RUNNING);
+            c.renderEquivalence(false);
+            assertTrue(c.freeze());
+            c.renderEquivalence(true);
+            assertTrue(c.requestStart(false));
+        } finally {
+            c.onShutdownCompleted();
+        }
+    }
+
+    @Test
+    void missingPlayersCanJoinOnlyAfterBasePreparation() throws Exception {
+        var c = open();
+        try {
+            c.config().recovery.fidelity = "STRICT";
+            c.config().recovery.strict.players.requireCheckpointPlayers = true;
+            var report = new RecoveryEquivalenceReport("cp-000001", "STRICT");
+            report.add(
+                    RecoveryEquivalenceReport.compare(
+                            EquivalenceCategory.PLAYERS, List.of("a"), List.of(), true));
+            report.finalizeResult(false);
+            assertTrue(c.needsPlayerAdmission(report));
+            states(c).set(AntiCrashState.WAITING_FOR_CHUNKS);
+            assertTrue(c.isLoginBlocked());
+            states(c).set(AntiCrashState.RECOVERY_FROZEN);
+            assertTrue(c.isLoginBlocked());
+            set(c, "waitingForPlayers", c.needsPlayerAdmission(report));
+            set(c, "strictBlocked", true);
+            assertFalse(c.isLoginBlocked());
+            assertFalse(c.requestStart(true));
+            c.config().recovery.lock.allowLogin = false;
+            assertTrue(c.isLoginBlocked());
+        } finally {
+            c.onShutdownCompleted();
+        }
+    }
+
+    @Test
+    void rawRestoreHonorsManualStartEvenIfLegacyFreezeIsOff() throws Exception {
+        var c = open();
+        try {
+            set(c, "rawWorldRestored", true);
+            c.config().recovery.freezeAfterRestore = false;
+            c.config().recovery.requireManualStart = true;
+            c.onServerStarted(null);
+            assertEquals(AntiCrashState.READY_TO_START, states(c).get());
+            assertTrue(c.requestStart(false));
+        } finally {
+            c.onShutdownCompleted();
+        }
+    }
+
+    @Test
+    void automaticStartCannotSkipFakePlayerReadiness() throws Exception {
+        var c = open();
+        try {
+            states(c).set(AntiCrashState.READY_TO_START);
+            set(c, "selectedCheckpointId", "cp-000001");
+            set(c, "worldRestored", true);
+            set(c, "runtimeRestored", true);
+            var summary = get(c, "fakePlayerRestore");
+            set(summary, "expected", 1);
+            c.config().recovery.requireManualStart = false;
+            c.requestAutomaticStart();
+            assertEquals(AntiCrashState.READY_TO_START, states(c).get());
+            set(summary, "ready", 1);
+            c.requestAutomaticStart();
+            assertEquals(AntiCrashState.STARTING, states(c).get());
         } finally {
             c.onShutdownCompleted();
         }

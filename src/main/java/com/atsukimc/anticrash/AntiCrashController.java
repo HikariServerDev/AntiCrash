@@ -96,6 +96,8 @@ public final class AntiCrashController {
     private boolean recoveryDecisionWasDirty;
     private boolean forceStartEligible;
     private boolean strictBlocked;
+    private boolean strictSetupFailed;
+    private boolean waitingForPlayers;
     private RecoveryEquivalenceReport lastEquivalenceReport;
     private final Map<String, String> recoveryDegraded = new LinkedHashMap<>();
 
@@ -380,7 +382,8 @@ public final class AntiCrashController {
                 checkpoints.discoverLatestCandidate(recovery.activeCheckpointId);
         logStartupPhase("startup.candidate_discovery", candidateDiscoveryStarted);
         if (candidate == null) {
-            if (config.recovery.policy.equalsIgnoreCase("ASK")) {
+            if (recovery.activeCheckpointId == null
+                    && config.recovery.policy.equalsIgnoreCase("ASK")) {
                 logger.importantKey("recovery.ask_no_checkpoint");
                 clearRecoveryForNormalBoot(StartupRecoveryPlan.from(cause));
             } else {
@@ -538,31 +541,15 @@ public final class AntiCrashController {
             throw new IOException("Selected checkpoint does not exist: " + requestedCheckpointId);
 
         IOException last = null;
+        Path liveWorld = WorldLocator.resolve(internal.gameDir());
         for (Path candidate : candidates) {
+            transitionOrThrow(AntiCrashState.PREBOOT_RESTORE);
+            long restoreStarted = System.nanoTime();
+            CheckpointManifest restoredManifest;
             try {
-                transitionOrThrow(AntiCrashState.PREBOOT_RESTORE);
-                long restoreStarted = System.nanoTime();
-                CheckpointManifest restoredManifest =
-                        restorer.restoreCheckpoint(
-                                candidate, WorldLocator.resolve(internal.gameDir()));
-                logStartupPhase("startup.checkpoint_restore", restoreStarted);
-                checkpoints.useVerifiedAsIncrementalBase(candidate, restoredManifest);
-                selectedCheckpointId = candidate.getFileName().toString();
-                worldRestored = true;
-                internal.updateRecoveryOrThrow(data -> {
-                    data.activeCheckpointId = selectedCheckpointId;
-                    data.selectedCheckpointId = selectedCheckpointId;
-                    data.preWorldRestoreDone = true;
-                    data.decisionDirty = false;
-                    data.lastError = null;
-                });
-                String crashRawId = internal.recoveryState().crashRawPath;
-                startupPlan =
-                        StartupRecoveryPlan.restoreCheckpoint(
-                                previousExit, selectedCheckpointId, true, crashRawId);
-                transitionOrThrow(AntiCrashState.RESTORING);
-                logger.importantKey("recovery.preworld_restore_selected", selectedCheckpointId);
-                return;
+                restoredManifest = restorer.restoreCheckpoint(candidate, liveWorld);
+            } catch (WorldRestorer.WorldCommitFailure transactionFailure) {
+                throw transactionFailure;
             } catch (IOException exception) {
                 last = exception;
                 logger.importantKey(
@@ -570,7 +557,28 @@ public final class AntiCrashController {
                         candidate.getFileName(),
                         exception.getMessage());
                 if (!recoveryFallbackEnabled()) break;
+                continue;
             }
+            // After the live-world move, any failure belongs to this transaction. Never
+            // replace it with an older generation because writing our own state failed.
+            logStartupPhase("startup.checkpoint_restore", restoreStarted);
+            checkpoints.useVerifiedAsIncrementalBase(candidate, restoredManifest);
+            selectedCheckpointId = candidate.getFileName().toString();
+            worldRestored = true;
+            internal.updateRecoveryOrThrow(data -> {
+                data.activeCheckpointId = selectedCheckpointId;
+                data.selectedCheckpointId = selectedCheckpointId;
+                data.preWorldRestoreDone = true;
+                data.decisionDirty = false;
+                data.lastError = null;
+            });
+            String crashRawId = internal.recoveryState().crashRawPath;
+            startupPlan =
+                    StartupRecoveryPlan.restoreCheckpoint(
+                            previousExit, selectedCheckpointId, true, crashRawId);
+            transitionOrThrow(AntiCrashState.RESTORING);
+            logger.importantKey("recovery.preworld_restore_selected", selectedCheckpointId);
+            return;
         }
         throw last == null ? new IOException("No checkpoint could be restored") : last;
     }
@@ -781,6 +789,8 @@ public final class AntiCrashController {
             }
         }
         strictBlocked = false;
+        waitingForPlayers = false;
+        strictSetupFailed = false;
         lastEquivalenceReport = null;
         playerSnapshots.load(savedPlayers);
         CarpetIntegration.validateSnapshots(savedFakePlayers, config);
@@ -788,7 +798,8 @@ public final class AntiCrashController {
         WorldStateIntegrity.verifyRestored(server, capsule);
         blockEventRestore = runtime.restore(server, capsule);
         if (blockEventRestore.failed > 0)
-            throw new IOException("Block event restore failed: " + blockEventRestore.failed);
+            throw new SemanticRestoreFailure(
+                    "Block event restore failed: " + blockEventRestore.failed);
         if ("STRICT".equalsIgnoreCase(config.recovery.fidelity)
                 && !runtime.carpetRestoreSucceeded()
                 && !config.recovery.strict.allowUnsupportedCarpetState) {
@@ -836,6 +847,8 @@ public final class AntiCrashController {
                 && config.playerSnapshot.dimension
                 && config.playerSnapshot.position) {
             for (PlayerSnapshotData player : players) {
+                var fields = player.selected(config.playerSnapshot);
+                if (!fields.dimension || !fields.position) continue;
                 addRecoveryAnchor(anchors, player.dimension, player.x, player.z, maxAnchors);
             }
         }
@@ -938,14 +951,23 @@ public final class AntiCrashController {
         if (config.fakePlayer.restoreBeforeUnfreeze) {
             fakePlayerRestore = CarpetIntegration.restore(server, fakeSnapshots, config, logger);
             if (config.fakePlayer.requireAllReadyBeforeStart && !fakePlayerRestore.allReady())
-                throw new IOException("Not all FakePlayers are ready");
+                throw new SemanticRestoreFailure("Not all FakePlayers are ready");
         }
         if (!config.fakePlayer.restoreBeforeUnfreeze) {
             fakePlayerRestore = CarpetIntegration.RestoreSummary.pending(fakeSnapshots.size());
         }
         pendingFakeSnapshots = List.of();
+        WorldStateIntegrity.verifyRestored(server, pendingRuntimeCapsule);
+        if (consistency != null) consistency.onRecovery(selectedCheckpointId);
         if ("STRICT".equalsIgnoreCase(config.recovery.fidelity)) {
             refreshEquivalenceReport();
+            if (needsPlayerAdmission(lastEquivalenceReport)) {
+                // Only admit players after the base domain and runtime are restored. Their
+                // tickets are checked with the entire contract on the subsequent start.
+                waitingForPlayers = true;
+                transitionOrThrow(AntiCrashState.RECOVERY_FROZEN);
+                return;
+            }
             if (lastEquivalenceReport == null || !lastEquivalenceReport.ready) {
                 throw new IOException(
                         "STRICT recovery equivalence is not ready: "
@@ -954,8 +976,6 @@ public final class AntiCrashController {
                                         : lastEquivalenceReport.blockingReason));
             }
         }
-        WorldStateIntegrity.verifyRestored(server, pendingRuntimeCapsule);
-        if (consistency != null) consistency.onRecovery(selectedCheckpointId);
         transitionOrThrow(AntiCrashState.READY_TO_START);
         logger.normalKey(
                 "recovery.ready",
@@ -966,19 +986,43 @@ public final class AntiCrashController {
                 fakePlayerRestore.expected,
                 chunks.deferredLoaded(),
                 chunks.deferredEntityTicking());
-        if (!config.recovery.freezeAfterRestore || !config.recovery.requireManualStart) {
-            transitionOrThrow(AntiCrashState.STARTING);
-            pendingStart = true;
+        requestAutomaticStart();
+    }
+
+    boolean needsPlayerAdmission(RecoveryEquivalenceReport report) {
+        if (report == null
+                || !config.recovery.strict.players.requireCheckpointPlayers
+                || !config.recovery.lock.allowLogin) return false;
+        var players = report.check(EquivalenceCategory.PLAYERS);
+        return players != null
+                && players.status == EquivalenceStatus.MISMATCH
+                && players.expectedCount > players.actualCount;
+    }
+
+    void requestAutomaticStart() {
+        // Auto-start has the same safety requirements as /ac start. A manual start
+        // requirement takes precedence over the legacy freeze switch.
+        if (!config.recovery.requireManualStart && !requestStart(false)) {
+            logger.importantKey("recovery.server_frozen");
+        }
+    }
+
+    private static final class SemanticRestoreFailure extends IOException {
+        SemanticRestoreFailure(String message) {
+            super(message);
         }
     }
 
     private void failRecoverySetup(Exception exception) {
+        waitingForPlayers = false;
+        pendingStart = false;
         pendingFakeSnapshots = List.of();
         chunks.abort();
         bootError = exception.toString();
         logger.fatalKey("recovery.setup_failed", exception.getMessage());
         if ("STRICT".equalsIgnoreCase(config.recovery.fidelity)) {
             strictBlocked = true;
+            strictSetupFailed = true;
             forceStartEligible = false;
             if (lastEquivalenceReport == null) {
                 lastEquivalenceReport =
@@ -1002,8 +1046,8 @@ public final class AntiCrashController {
         } else {
             forceStartEligible =
                     worldRestored
-                            && !(exception instanceof StatePersistenceException)
-                            && !(exception instanceof WorldStateIntegrity.Mismatch);
+                            && exception instanceof SemanticRestoreFailure
+                            && !chunks.releaseFailed();
             states.set(AntiCrashState.RECOVERY_FAILED);
         }
         internal.updateRecovery(data -> data.lastError = bootError);
@@ -1016,15 +1060,24 @@ public final class AntiCrashController {
                             + " equivalent");
         }
         transitionOrThrow(AntiCrashState.READY_TO_START);
-        if (!config.recovery.freezeAfterRestore || !config.recovery.requireManualStart) {
-            transitionOrThrow(AntiCrashState.STARTING);
-            pendingStart = true;
-        }
+        requestAutomaticStart();
     }
 
     private void transitionOrThrow(AntiCrashState state) throws StatePersistenceException {
         if (!states.set(state))
             throw new StatePersistenceException("Could not persist " + state + " state");
+    }
+
+    private void verifyFirstTickBoundary() throws IOException {
+        WorldStateIntegrity.verifyRestored(server, equivalenceExpectedCapsule);
+        if (!"STRICT".equalsIgnoreCase(config.recovery.fidelity)
+                || equivalenceExpectedCapsule == null) return;
+        refreshEquivalenceReport();
+        if (strictSetupFailed
+                || strictBlocked
+                || lastEquivalenceReport == null
+                || !lastEquivalenceReport.ready)
+            throw new IOException("First tick refused: " + equivalenceBlockerText());
     }
 
     public void onTickEnd(MinecraftServer server) {
@@ -1041,12 +1094,21 @@ public final class AntiCrashController {
         }
         remindAskIfNeeded();
         resolveAskTimeout();
+        if (waitingForPlayers
+                && !config.recovery.requireManualStart
+                && !strictBlocked
+                && states.get() == AntiCrashState.RECOVERY_FROZEN) requestAutomaticStart();
         if (pendingStart && states.get() == AntiCrashState.STARTING && !awaitPermanentTickets()) {
             pendingStart = false;
             // Automatic starts and a delayed ticket handoff can bypass the command-time check.
             try {
-                WorldStateIntegrity.verifyRestored(server, equivalenceExpectedCapsule);
-            } catch (WorldStateIntegrity.Mismatch mismatch) {
+                verifyFirstTickBoundary();
+                restoreRuntimeOrderBeforeFirstTick();
+                if (chunks.releaseFailed()) throw new IOException(chunks.blockingReason());
+                if (pendingRuntimeCapsule != null
+                        && "STRICT".equalsIgnoreCase(config.recovery.fidelity))
+                    verifyFirstTickBoundary();
+            } catch (IOException | RuntimeException mismatch) {
                 failRecoverySetup(mismatch);
                 return;
             }
@@ -1068,7 +1130,6 @@ public final class AntiCrashController {
                     if (!CarpetIntegration.isFakePlayer(player))
                         VersionMessages.send(player, chat(notice, null), false);
                 }
-                restoreRuntimeOrderBeforeFirstTick();
                 // The contract is needed only until the first resumed tick. Release the large
                 // semantic capsule/reference lists promptly; retain the last report for status.
                 pendingRuntimeCapsule = null;
@@ -1077,8 +1138,13 @@ public final class AntiCrashController {
             }
         }
         deliverDeferredPayloads();
-        if (states.get() == AntiCrashState.RUNNING) chunks.tick(server);
-        else if (states.isFrozen() && !isCheckpointFrozen()) pumpEntityLoading(server);
+        if (states.get() == AntiCrashState.RUNNING) {
+            chunks.tick(server);
+            if (chunks.releaseFailed()) {
+                failRecoverySetup(new IOException(chunks.blockingReason()));
+                return;
+            }
+        } else if (states.isFrozen() && !isCheckpointFrozen()) pumpEntityLoading(server);
         if (checkpoints != null) checkpoints.onTickEnd(server);
         if (consistency != null && checkpoints != null) {
             consistency.setCheckpoint(checkpoints.lastCheckpointId());
@@ -1438,7 +1504,8 @@ public final class AntiCrashController {
                     && RuntimeOrderRestorer.permanentTicketsCovered(
                             server.getAllLevels(), capsule.ticketLedger)) {
                 chunks.releaseNow(server);
-                logger.normalKey("chunk.recovery_tickets_released_at_start");
+                if (!chunks.releaseFailed())
+                    logger.normalKey("chunk.recovery_tickets_released_at_start");
             } else {
                 degradeRecovery(
                         "TICKET_RUNTIME",
@@ -1449,7 +1516,9 @@ public final class AntiCrashController {
             }
             // After the release, so the chunk domain is checked without AntiCrash's own tickets.
             verifyRuntimeCategories(capsule);
+            if (strict) verifyLateDiagnostics();
         } catch (RuntimeException exception) {
+            if (strict) throw exception;
             // The world resumes with Minecraft's own order, which is what happened before this
             // step existed, but the operator must know the restore was not complete.
             degradeRecovery("RUNTIME_ORDER", String.valueOf(exception));
@@ -1661,6 +1730,23 @@ public final class AntiCrashController {
     private void degradeRecovery(String category, String reason) {
         recoveryDegraded.put(category, reason);
         logger.importantKey("recovery.degraded", category, reason);
+    }
+
+    // The regular equivalence report covers the core categories. These diagnostics
+    // are computed only at handoff, after swapping temporary tickets for live ones.
+    private void verifyLateDiagnostics() {
+        for (var issue : recoveryDegraded.entrySet()) {
+            String category = issue.getKey();
+            if (!issue.getValue().startsWith("MISMATCH")) continue;
+            if (RuntimeExtensionSnapshot.TICKETS.equals(category)
+                    && !config.recovery.strict.requireTicketLedger) continue;
+            if (RuntimeExtensionSnapshot.CATEGORIES.contains(category)
+                    || "PISTON_RUNTIME".equals(category)
+                    || "FAKEPLAYER_USE_RUNTIME".equals(category)
+                    || "CARPET_RULES".equals(category))
+                throw new IllegalStateException(
+                        "First tick mismatch: " + category + " " + issue.getValue());
+        }
     }
 
     /** "CATEGORY: reason; ..." for the last recovery, or an empty string. */
@@ -1876,18 +1962,18 @@ public final class AntiCrashController {
     }
 
     public void onPlayerConnected(ServerPlayer player) {
+        if (CarpetIntegration.isFakePlayer(player)) return;
         // A real player may join either while recovery is frozen or after /ac start. Apply the
         // selected checkpoint exactly once on that player's first post-restore login.
         if (worldRestored
                 && states.get() != AntiCrashState.RECOVERY_FAILED
-                && config.recovery.lock.allowLogin
                 && playerSnapshots != null
                 && !playerSnapshots.restoreOnJoin(player)) {
             failRecoverySetup(
                     new IOException(
                             "Real Player snapshot restore failed for " + player.getStringUUID()));
         }
-        if (CarpetIntegration.isFakePlayer(player)) return;
+        if (waitingForPlayers) refreshEquivalenceReport();
         if (states.canResumeWithStart()) {
             VersionMessages.send(
                     player,
@@ -1948,13 +2034,15 @@ public final class AntiCrashController {
             return;
         }
         long deadline = System.nanoTime() + timeoutMillis * 1_000_000L;
-        boolean completed;
-        if (checkpoints.isCapturing()) {
-            completed = checkpoints.awaitCurrentJob(remainingMillis(deadline));
-        } else {
-            boolean accepted = checkpoints.captureFinal(server);
-            completed = accepted && checkpoints.awaitCurrentJob(remainingMillis(deadline));
-        }
+        // A worker finishing an older cut does not include changes made since that cut.
+        boolean drained =
+                !checkpoints.isCapturing()
+                        || checkpoints.awaitCurrentJob(remainingMillis(deadline));
+        boolean completed =
+                drained
+                        && remainingMillis(deadline) > 0
+                        && checkpoints.captureFinal(server)
+                        && checkpoints.awaitCurrentJob(remainingMillis(deadline));
         if (completed) {
             logger.normalKey("checkpoint.shutdown_complete");
         } else {
@@ -2030,6 +2118,8 @@ public final class AntiCrashController {
     /** True while AntiCrash itself refuses logins, independent of any Vanilla reason. */
     public boolean isLoginBlocked() {
         if (isCheckpointFrozen()) return true;
+        if (waitingForPlayers && states.get() == AntiCrashState.RECOVERY_FROZEN)
+            return !config.recovery.lock.allowLogin;
         if ("STRICT".equalsIgnoreCase(config.recovery.fidelity)
                 && isStrictDomainPreparationState(states.get())) return true;
         return isRecoveryFrozen() && !config.recovery.lock.allowLogin;
@@ -2176,8 +2266,10 @@ public final class AntiCrashController {
             // A post-preparation mismatch is a new recovery freeze, not a permission to bypass
             // the contract with --force. The next /ac start can retry only after the observable
             // state is corrected and verify reports READY.
-            if (states.get() == AntiCrashState.READY_TO_START)
+            if (states.get() == AntiCrashState.READY_TO_START) {
+                waitingForPlayers = needsPlayerAdmission(report);
                 states.set(AntiCrashState.RECOVERY_FROZEN);
+            }
         } else {
             strictBlocked = false;
         }
@@ -2203,7 +2295,8 @@ public final class AntiCrashController {
                         mismatch.getMessage());
             }
         }
-        refreshEquivalenceReport();
+        // Do not mutate the start gate on a normal boot or a later manual freeze.
+        if (equivalenceExpectedCapsule != null && !strictSetupFailed) refreshEquivalenceReport();
         if (lastEquivalenceReport == null) {
             lastEquivalenceReport =
                     new RecoveryEquivalenceReport(selectedCheckpointId, config.recovery.fidelity);
@@ -2323,7 +2416,8 @@ public final class AntiCrashController {
             }
         }
         if ("STRICT".equalsIgnoreCase(config.recovery.fidelity)) {
-            if (strictBlocked) return reason("start.reason.equivalence", equivalenceBlockerText());
+            if (strictBlocked || strictSetupFailed)
+                return reason("start.reason.equivalence", equivalenceBlockerText());
             if (equivalenceExpectedCapsule != null
                     && (lastEquivalenceReport == null || !lastEquivalenceReport.ready)) {
                 return reason("start.reason.equivalence", equivalenceBlockerText());
@@ -2361,7 +2455,8 @@ public final class AntiCrashController {
     /** Reason a start request would be refused right now, or {@code null} when it is accepted. */
     private RecoveryStartGate.Decision evaluateStart(boolean force) {
         if ("STRICT".equalsIgnoreCase(config.recovery.fidelity)
-                && equivalenceExpectedCapsule != null) refreshEquivalenceReport();
+                && equivalenceExpectedCapsule != null
+                && !strictSetupFailed) refreshEquivalenceReport();
         AntiCrashState state = states.get();
         return RecoveryStartGate.evaluate(
                 state,
@@ -2395,6 +2490,7 @@ public final class AntiCrashController {
 
     public boolean requestStart(boolean force) {
         if (!evaluateStart(force).allowed() || !states.set(AntiCrashState.STARTING)) return false;
+        waitingForPlayers = false;
         pendingStart = true;
         return true;
     }
@@ -2552,6 +2648,8 @@ public final class AntiCrashController {
         lastEquivalenceReport = null;
         equivalenceLogSignature = null;
         strictBlocked = false;
+        waitingForPlayers = false;
+        strictSetupFailed = false;
         forceStartEligible = false;
         // CONTINUE_CURRENT_WORLD always means an ordinary server run.  In particular, a dirty
         // ASK=N answer must not leave the process in READY_TO_START or require /ac start.
