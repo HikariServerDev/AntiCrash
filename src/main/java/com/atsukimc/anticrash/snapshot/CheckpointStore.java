@@ -9,6 +9,7 @@ import com.atsukimc.anticrash.util.PathSafety;
 import com.google.gson.stream.JsonToken;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.io.InterruptedIOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -42,6 +43,7 @@ public final class CheckpointStore {
     }
 
     private final Map<String, CandidateState> candidateStates = new ConcurrentHashMap<>();
+    private final Set<String> deferredRetention = new HashSet<>();
     private final Map<String, Integer> pins = new HashMap<>();
     private final Map<String, String> quarantined = new ConcurrentHashMap<>();
 
@@ -72,6 +74,17 @@ public final class CheckpointStore {
                 throw new IOException("Unsafe quarantine catalog", invalid);
             }
         }
+        // Legacy catalogs remain readable. New entries are independent bounded records,
+        // so adding one cannot make the whole catalog unreadable on the next startup.
+        try (var records = Files.newDirectoryStream(this.directory, "cp-*.quarantine")) {
+            for (Path record : records) {
+                String name = record.getFileName().toString();
+                String id = name.substring(0, name.length() - ".quarantine".length());
+                if (!ID_PATTERN.matcher(id).matches()) continue;
+                quarantined.put(id, AtomicFiles.readText(record, 4096));
+                candidateStates.put(id, CandidateState.QUARANTINED);
+            }
+        }
     }
 
     private static final class QuarantineData {
@@ -85,8 +98,10 @@ public final class CheckpointStore {
     public synchronized void unpin(String id) {
         Integer count = pins.get(id);
         if (count != null) {
-            if (count <= 1) pins.remove(id);
-            else pins.put(id, count - 1);
+            if (count <= 1) {
+                pins.remove(id);
+                if (deferredRetention.remove(id)) retainAfterCommit(null, null);
+            } else pins.put(id, count - 1);
         }
     }
 
@@ -104,10 +119,8 @@ public final class CheckpointStore {
                 id,
                 reason == null ? "invalid" : reason.substring(0, Math.min(reason.length(), 512)));
         candidateStates.put(id, CandidateState.QUARANTINED);
-        QuarantineData data = new QuarantineData();
-        data.reasons.putAll(quarantined);
         try {
-            AtomicFiles.writeJson(directory.resolve("quarantine.json"), data);
+            AtomicFiles.writeText(directory.resolve(id + ".quarantine"), quarantined.get(id));
         } catch (IOException failure) {
             logger.importantKey("checkpoint.previous_lookup_failed", failure.getMessage());
         }
@@ -232,17 +245,21 @@ public final class CheckpointStore {
         if (!"FAST".equals(durabilityMode())) {
             AtomicFiles.forceDirectory(directory);
         }
+        retainAfterCommit(committed, manifest);
+        return committed;
+    }
+
+    private void retainAfterCommit(Path committed, CheckpointManifest manifest) {
         try {
             retain(committed, manifest);
-        } catch (IOException retentionFailure) {
+        } catch (IOException | UncheckedIOException retentionFailure) {
             // The checkpoint is already atomically committed. A cleanup failure must not turn
             // a usable checkpoint into a reported capture failure or delete its temp path.
             logger.importantKey(
                     "checkpoint.retention_failed",
-                    committed.getFileName(),
+                    committed == null ? "deferred" : committed.getFileName(),
                     retentionFailure.getMessage());
         }
-        return committed;
     }
 
     public List<Path> listComplete() throws IOException {
@@ -266,21 +283,7 @@ public final class CheckpointStore {
      */
     public CheckpointCandidate discoverLatestCandidate(String activeCheckpointId)
             throws IOException {
-        List<Path> complete = listComplete();
-        if (complete.isEmpty()) return null;
-        Path preferred = null;
-        if (activeCheckpointId != null) {
-            for (Path path : complete) {
-                if (activeCheckpointId.equals(path.getFileName().toString())) {
-                    preferred = path;
-                    break;
-                }
-            }
-        }
-        if (preferred != null) {
-            CheckpointCandidate candidate = readCandidate(preferred);
-            if (candidate != null) return candidate;
-        }
+        List<Path> complete = timelineCandidates(activeCheckpointId);
         for (Path path : complete) {
             CheckpointCandidate candidate = readCandidate(path);
             if (candidate != null) return candidate;
@@ -471,7 +474,11 @@ public final class CheckpointStore {
     }
 
     public void verify(Path checkpoint) throws IOException {
-        verifyInternal(checkpoint, false);
+        try {
+            verifyInternal(checkpoint, false);
+        } catch (UncheckedIOException failure) {
+            throw failure.getCause();
+        }
     }
 
     /**
@@ -485,7 +492,11 @@ public final class CheckpointStore {
         synchronized (verificationLock) {
             if (isQuarantined(id)) throw new IOException("Checkpoint quarantined: " + id);
             Authenticated cached = authenticated.get(id);
-            if (cached != null && cached.unchanged(checkpoint)) return cached.manifest;
+            try {
+                if (cached != null && cached.unchanged(checkpoint)) return cached.manifest;
+            } catch (UncheckedIOException failure) {
+                throw failure.getCause();
+            }
             authenticated.remove(id);
             candidateStates.put(id, CandidateState.VERIFYING);
             pin(id);
@@ -496,17 +507,24 @@ public final class CheckpointStore {
                     authenticated.remove(authenticated.keySet().iterator().next());
                 candidateStates.put(id, CandidateState.VALID);
                 return result;
+            } catch (UncheckedIOException failure) {
+                candidateStates.put(id, CandidateState.DISCOVERED);
+                throw failure.getCause();
             } catch (IOException failure) {
-                if (failure instanceof InterruptedIOException) {
-                    candidateStates.put(id, CandidateState.DISCOVERED);
-                    throw failure;
-                }
-                candidateStates.put(id, CandidateState.INVALID);
-                quarantine(id, failure.getMessage());
+                // Only a proven digest mismatch warrants permanent quarantine. Unavailable
+                // files and interrupted checks remain unusable until a fresh verification.
+                if (failure instanceof DigestMismatch) quarantine(id, failure.getMessage());
+                else candidateStates.put(id, CandidateState.DISCOVERED);
                 throw failure;
             } finally {
                 unpin(id);
             }
+        }
+    }
+
+    private static final class DigestMismatch extends IOException {
+        DigestMismatch(String message) {
+            super(message);
         }
     }
 
@@ -603,7 +621,7 @@ public final class CheckpointStore {
             throw new IOException("Checksum list is too large");
         String ready = AtomicFiles.readText(readyFile, 1024L).trim();
         if (config.snapshot.verifyChecksums && !ready.equals(Hashing.sha256(checksums)))
-            throw new IOException("READY marker checksum mismatch");
+            throw new DigestMismatch("READY marker checksum mismatch");
         Set<String> listed = new HashSet<>();
         Map<String, String> verifiedDigests = new HashMap<>();
         List<String> verifiedPayloadLines = new ArrayList<>();
@@ -634,10 +652,10 @@ public final class CheckpointStore {
                                 : null;
                 long beforeChangeTime = before == null ? 0L : changeTime(file);
                 long beforeLinkCount = before == null ? 0L : linkCount(file);
-                if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
-                        || (config.snapshot.verifyChecksums
-                                && !digest.equals(Hashing.sha256(file)))) {
-                    throw new IOException("Checksum mismatch: " + relative);
+                if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS))
+                    throw new IOException("Checkpoint file unavailable: " + relative);
+                if (config.snapshot.verifyChecksums && !digest.equals(Hashing.sha256(file))) {
+                    throw new DigestMismatch("Checksum mismatch: " + relative);
                 }
                 if (before != null) {
                     BasicFileAttributes after =
@@ -771,6 +789,8 @@ public final class CheckpointStore {
                     throw new IOException("Unlisted checkpoint recovery file: " + relative);
                 }
             }
+        } catch (UncheckedIOException failure) {
+            throw failure.getCause();
         }
         CheckpointManifest manifest = readManifest(normalized);
         if (manifest == null
@@ -804,7 +824,7 @@ public final class CheckpointStore {
 
     private static final long RETENTION_PASS_BUDGET_NANOS = 2_000_000_000L;
 
-    public void retain() throws IOException {
+    public synchronized void retain() throws IOException {
         retain(null, null);
     }
 
@@ -859,9 +879,11 @@ public final class CheckpointStore {
                                     > config.checkpoint.retentionDays * 86_400_000L;
             boolean tooLarge = maxBytes > 0 && remaining > maxBytes;
             String candidateId = candidate.getFileName().toString();
-            if ((tooMany || tooOld || tooLarge)
-                    && !isPinned(candidateId)
-                    && !isQuarantined(candidateId)) {
+            if ((tooMany || tooOld || tooLarge) && isPinned(candidateId)) {
+                deferredRetention.add(candidateId);
+                continue;
+            }
+            if ((tooMany || tooOld || tooLarge) && !isQuarantined(candidateId)) {
                 doomed.add(i);
                 remaining -= sizes[i];
             }
@@ -966,6 +988,8 @@ public final class CheckpointStore {
     private List<String> checksumLines(Path root, CheckpointManifest manifest) throws IOException {
         List<String> lines = new ArrayList<>();
         Map<String, SnapshotFile> worldFiles = indexWorldFiles(manifest);
+        if (worldFiles.size() != manifest.worldFiles.size())
+            throw new IOException("Duplicate or invalid world file in manifest");
         try (var stream = Files.walk(root)) {
             var files = stream.iterator();
             while (files.hasNext()) {
@@ -981,6 +1005,7 @@ public final class CheckpointStore {
                 lines.add(ChecksumPaths.line(digest, relative));
             }
         }
+        if (!worldFiles.isEmpty()) throw new IOException("Manifest refers to missing world files");
         lines.sort(String::compareTo);
         return lines;
     }
@@ -997,11 +1022,15 @@ public final class CheckpointStore {
 
     private static String trustedWorldDigest(
             Path file, String relative, Map<String, SnapshotFile> worldFiles) throws IOException {
-        if (relative.startsWith("world/") && !worldFiles.isEmpty()) {
-            SnapshotFile snapshot = worldFiles.get(relative.substring("world/".length()));
-            if (snapshot != null && snapshot.sha256 != null && snapshot.size == Files.size(file)) {
-                return snapshot.sha256;
-            }
+        if (relative.startsWith("world/")) {
+            SnapshotFile snapshot =
+                    worldFiles.isEmpty()
+                            ? null
+                            : worldFiles.remove(relative.substring("world/".length()));
+            if (snapshot == null) throw new IOException("Unlisted world file: " + relative);
+            if (snapshot.sha256 == null || snapshot.size != Files.size(file))
+                throw new IOException("Invalid world file metadata: " + relative);
+            return snapshot.sha256;
         }
         return Hashing.sha256(file);
     }
@@ -1368,15 +1397,20 @@ public final class CheckpointStore {
 
     private static long size(Path path) throws IOException {
         try (var stream = Files.walk(path)) {
-            return stream.filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
-                    .mapToLong(p -> {
-                        try {
-                            return Files.size(p);
-                        } catch (IOException e) {
-                            return 0;
-                        }
-                    })
-                    .sum();
+            long total = 0;
+            var paths = stream.iterator();
+            while (paths.hasNext()) {
+                Path file = paths.next();
+                var attrs =
+                        Files.readAttributes(
+                                file,
+                                java.nio.file.attribute.BasicFileAttributes.class,
+                                LinkOption.NOFOLLOW_LINKS);
+                if (attrs.isRegularFile()) total += attrs.size();
+            }
+            return total;
+        } catch (UncheckedIOException failure) {
+            throw failure.getCause();
         }
     }
 
